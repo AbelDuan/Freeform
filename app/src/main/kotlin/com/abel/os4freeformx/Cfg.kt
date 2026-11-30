@@ -23,6 +23,8 @@ object Cfg {
     @Volatile var captionSplitBoth = Constants.DEF_CAPTION_SPLIT_BOTH
     /** 外屏分屏适配（三点菜单定位修正）。 */
     @Volatile var outerSplit = Constants.DEF_OUTER_SPLIT
+    /** 内屏三点菜单居中（状态栏正中）。 */
+    @Volatile var innerMenuCenter = Constants.DEF_INNER_MENU_CENTER
     // 轻折加分屏（折叠屏）
     @Volatile var foldSplit = Constants.DEF_FOLD_SPLIT
     @Volatile var foldSplitSide = Constants.DEF_FOLD_SPLIT_SIDE
@@ -193,6 +195,7 @@ object Cfg {
             splitRatioKeep = Store.getBool(cr, Constants.K_SPLIT_RATIO_KEEP, Constants.DEF_SPLIT_RATIO_KEEP)
             captionSplitBoth = Store.getBool(cr, Constants.K_CAPTION_SPLIT_BOTH, Constants.DEF_CAPTION_SPLIT_BOTH)
             outerSplit = Store.getBool(cr, Constants.K_OUTER_SPLIT, Constants.DEF_OUTER_SPLIT)
+            innerMenuCenter = Store.getBool(cr, Constants.K_INNER_MENU_CENTER, Constants.DEF_INNER_MENU_CENTER)
             foldSplit = Store.getBool(cr, Constants.K_FOLD_SPLIT, Constants.DEF_FOLD_SPLIT)
             foldSplitSide = Store.getString(cr, Constants.K_FOLD_SPLIT_SIDE, Constants.DEF_FOLD_SPLIT_SIDE)
                 ?: Constants.DEF_FOLD_SPLIT_SIDE
@@ -315,7 +318,7 @@ object Cfg {
     /** 分屏四项的开关快照（只用于日志与变化判定）。 */
     private val splitExtras: String
         get() = "解锁方向=$splitUnlockDir 多分屏无级=$multiSplitFree " +
-                "换向保比例=$splitRatioKeep 双向分屏=$captionSplitBoth 外屏适配=$outerSplit"
+                "换向保比例=$splitRatioKeep 双向分屏=$captionSplitBoth 外屏适配=$outerSplit 内屏菜单居中=$innerMenuCenter"
 
     /** 兼容旧调用点。 */
     fun reloadThrottled(intervalMs: Long = 1500) = refreshAsync(intervalMs)

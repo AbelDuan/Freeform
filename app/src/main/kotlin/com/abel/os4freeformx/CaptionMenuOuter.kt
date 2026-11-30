@@ -3,6 +3,7 @@ package com.abel.os4freeformx
 import android.content.Context
 import android.graphics.Point
 import android.graphics.Rect
+import kotlin.math.roundToInt
 import io.github.libxposed.api.XposedInterface
 
 /**
@@ -49,6 +50,15 @@ object CaptionMenuOuter {
     /** 外屏物理长边（px）。 */
     private const val OUTER_LONG_SIDE = 1712
 
+    /**
+     * 状态栏内容行（时钟/信号/电量）中心相对状态栏几何中线的比例。
+     *
+     * 实测（内屏，横竖屏一致）：状态栏 140px，图标/文字墨迹中心在 97~98，
+     * 而系统的圆点固定在几何中线 70 ⇒ 相差 28px = 状态栏高度的 0.2。
+     * 用比例而不是 dp，是因为这段代码拿到的资源密度未必是屏幕密度（实测算出来偏小）。
+     */
+    private const val STATUS_CONTENT_DROP_RATIO = 0.2f
+
     private var loader: ClassLoader? = null
 
     fun install(m: MainHook, cl: ClassLoader) {
@@ -62,7 +72,9 @@ object CaptionMenuOuter {
             .onFailure { Logx.e("摄像头三点菜单: 挂 calculateCaptionOffsetY 失败", it) }
         runCatching { ok += hookHideSplitButtons(m, cl) }
             .onFailure { Logx.e("摄像头三点菜单: 挂 isHideSplitButtons 失败", it) }
-        Logx.always("摄像头三点菜单: 已挂 $ok/4（开关=${Cfg.outerSplit}）")
+        runCatching { ok += hookCaptionGeometry(m, cl) }
+            .onFailure { Logx.e("内屏三点菜单: 挂 updateCaptionGeometry 失败", it) }
+        Logx.always("摄像头三点菜单: 已挂 $ok/5（外屏开关=${Cfg.outerSplit} 内屏居中=${Cfg.innerMenuCenter}）")
     }
 
     /**
@@ -170,6 +182,75 @@ object CaptionMenuOuter {
                 "(${oldX},${oldY}) → (${point.x},${point.y}) 挖孔=$cam"
         )
     }
+
+    /**
+     * **内屏：把三点菜单的圆点对齐到状态栏图标/文字那一行**（用户 2026-11-30 要求）。
+     *
+     * ## 现象与根因（反编译实证）
+     * 圆点的落点不是 `calculateHandleMenuPos` 决定的，而是
+     * `MiuiDecorationDot#updateCaptionGeometry` 里的
+     * `mCaptionY = captionOffsetY + dotCenterOffset - surfaceHeight/2`：
+     * - 全屏任务 `captionOffsetY = 0`（`getFullscreenOffsetY` 在本机返回 0）；
+     * - `dotCenterOffset = captionHeight/2 = 状态栏高/2 = 70`。
+     * ⇒ 圆点中心落在**状态栏几何中线** 70。实测状态栏自己的时钟/信号/电量墨迹中心在 97~98，
+     * 两者差 28px（= 状态栏高度的 0.2），所以内屏的 ··· 看上去比图标和文字「高一截」。
+     *
+     * ## 做法
+     * 在 `updateCaptionGeometry` 之后，把这个圆点容器整体下移 `状态栏高 × 0.2`：
+     * 圆点中心 70 → 98，与状态栏图标/文字同一行；水平方向本来就居中（`mCaptionX` 取任务中线，
+     * 全屏与上下分屏下即屏幕中线），不动。
+     *
+     * 只在**圆点确实落在状态栏里**时移动（`mCaptionY < 状态栏高`）：
+     * 小窗的圆点贴在自己窗口顶边（实测 y=453），那种情况保持原样。
+     */
+    private fun hookCaptionGeometry(m: MainHook, cl: ClassLoader): Int {
+        val cls = SoScSupport.findClass(cl, Constants.CLS_DECOR_DOT) ?: run {
+            Logx.e("内屏三点菜单: 找不到 ${Constants.CLS_DECOR_DOT}")
+            return 0
+        }
+        val method = SoScSupport.methodOf(cls, "updateCaptionGeometry", 1) ?: run {
+            Logx.e("内屏三点菜单: 找不到 updateCaptionGeometry/1")
+            return 0
+        }
+        return if (m.hookExecutable(method, XposedInterface.Hooker { chain ->
+                val r = chain.proceed()
+                if (Cfg.innerMenuCenter) {
+                    runCatching { dropDotToStatusContent(chain.thisObject, chain.args.getOrNull(0)) }
+                        .onFailure { Logx.e("内屏三点菜单: 下移圆点失败", it) }
+                }
+                r
+            })) 1 else 0
+    }
+
+    /** 把内屏状态栏里的圆点容器下移，使圆点中心对齐状态栏内容行（见 [hookCaptionGeometry]）。 */
+    private fun dropDotToStatusContent(dot: Any?, result: Any?) {
+        val ctx = SoScSupport.field(dot, "mContext") as? Context ?: return
+        if (screenType(ctx) != 0) return
+        val sbH = statusBarHeight(ctx)
+        if (sbH <= 0) return
+        // `MiuiDecorationBase$RelayoutResult` 的字段是包内可见（不是 public），必须用 declaredField。
+        val f = result?.javaClass?.getDeclaredField("mCaptionY") ?: return
+        f.isAccessible = true
+        val oldY = f.getInt(result)
+        // 圆点不在状态栏里（小窗贴着自己窗口顶边）就不动
+        if (oldY >= sbH) return
+        val delta = (sbH * STATUS_CONTENT_DROP_RATIO).roundToInt()
+        val newY = oldY + delta
+        f.setInt(result, newY)
+        Logx.once("inner-dot-$sbH", "内屏三点菜单: 圆点 y $oldY → $newY（状态栏高 $sbH，对齐图标行）")
+    }
+
+    /** 状态栏高度（按当前配置解析 `android:status_bar_height`，横竖屏各取其值）。 */
+    private fun statusBarHeight(ctx: Context): Int = runCatching {
+        val id = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (id > 0) ctx.resources.getDimensionPixelSize(id) else 0
+    }.getOrDefault(0)
+
+    /** MIUI 的 `Configuration.screenType`：0 = 内屏展开，非 0 = 外屏；字段缺失时返回 null。 */
+    private fun screenType(ctx: Context): Int? = runCatching {
+        val cfg = ctx.resources.configuration
+        cfg.javaClass.getField("screenType").getInt(cfg)
+    }.getOrNull()
 
     /** 挖孔是否「顶部居中」（左右留白近似对称）。 */
     private fun isTopCentered(cam: Rect, screenWidth: Int): Boolean {

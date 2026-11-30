@@ -48,6 +48,11 @@ object Constants {
      * 实现见 [CaptionMenuOuter]。折叠屏专属，热开关。
      */
     const val K_OUTER_SPLIT = "outer_split"
+    /**
+     * 内屏三点菜单居中：把落在状态栏里的三点圆点**垂直对齐到状态栏图标/文字那一行**
+     * （水平方向系统本来就居中，不动）。实现见 [CaptionMenuOuter]。
+     */
+    const val K_INNER_MENU_CENTER = "inner_menu_center"
     /** 轻折一下 → 分屏 +1（铰链角度判定触发）。实现见 FoldSplitTrigger.kt。 */
     const val K_FOLD_SPLIT = "fold_split"
     /** 轻折触发时当前应用留在哪一侧。取值为 [FOLD_SPLIT_LEFT] / [FOLD_SPLIT_RIGHT]。 */
@@ -132,6 +137,8 @@ object Constants {
     /** 外屏分屏适配：默认开（折叠屏外屏与内屏行为对齐）。 */
     /** 外屏分屏适配：默认开（把系统三点菜单放到外屏全屏应用顶部）。 */
     const val DEF_OUTER_SPLIT = true
+    /** 内屏三点菜单居中：默认开（只改位置，不动菜单内容与交互）。 */
+    const val DEF_INNER_MENU_CENTER = true
     /** 摄像头分屏入口：默认开。 */
     const val FOLD_SPLIT_LEFT = "left"
     const val FOLD_SPLIT_RIGHT = "right"
