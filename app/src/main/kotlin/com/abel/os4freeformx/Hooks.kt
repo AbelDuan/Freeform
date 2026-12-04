@@ -22,6 +22,11 @@ object Hooks {
 
     private const val MODE_FREEFORM = 5
 
+    /** 1:9 甩动退全屏的阈值系数（系统阈值的 0.45 倍；见 [hookFlingBoost]）。 */
+    private const val FLING_BOOST = 0.45f
+    /** 外屏短边上限（px）：外屏 1168、内屏 1672，取中间值判定折叠态。 */
+    private const val OUTER_SHORT_SIDE_MAX = 1300
+
     /** 旋屏亮/熄屏监听的安装重试计数（SystemUI 冷启动早期 Context 未就绪）。 */
     @Volatile private var rotationWatcherTries = 0
     /** 折叠状态监听的安装重试计数。 */
@@ -340,6 +345,10 @@ object Hooks {
         // 会话状态跟踪：单边 / 双应用分屏的判定完全依赖它（拿到 lastCoordinator）。
         installSplitCoordTracker(m, cl)
 
+        // 1:9 / 9:1 附近甩动更容易退出到全屏（外屏轴长短、甩不出去的补偿）。
+        runCatching { hookFlingBoost(m, cl) }
+            .onFailure { Logx.e("挂 1:9 甩动加速失败", it) }
+
         // ⛔ 2026-11-21：这里曾经加过 SplitTapGuard（分屏转场期点击补偿），已删除。
         //   真机取证证明方向是错的：点击事件并没有丢失，系统照常收到并 START 了应用；
         //   真正的延迟来自 MIUI 桌面 Rust 层把「打开应用」误判成「回桌面」
@@ -431,6 +440,8 @@ object Hooks {
 
     private fun splitRatioTarget(o: Any, pos: Int, isFling: Boolean = false): Any? = runCatching {
         splitActiveAt = android.os.SystemClock.elapsedRealtime()
+        // 先把算法自己的首尾档校正到真实 1:9 / 9:1（系统两条重建路径会差一个顶部 inset）。
+        OuterSplitDirection.normalizeTargets(o)
         val leftRight = field(o, "mIsLeftRightSplit") as? Boolean ?: true
         val display = (if (leftRight) field(o, "mDisplayWidth") else field(o, "mDisplayHeight")) as? Int
             ?: return null
@@ -462,9 +473,6 @@ object Hooks {
             }
         }
 
-        // ② 吸附半径：2026-10-31 用户要求 ±4% → ±7%
-        val magnet = (span * 0.07f).toInt()
-
         val firstObj = field(o, "mFirstSplitTarget")
         val lastObj = field(o, "mLastSplitTarget")
         val midObj = field(o, "mMiddleTarget")
@@ -488,7 +496,7 @@ object Hooks {
             "分屏首尾档: first=$first(id=$firstId) last=$last(id=$lastId) mid=$mid snapMode=$snapMode")
 
         // ══════════════════════════════════════════════════════════════════════
-        // 档位策略：官方 1:9 / 9:1、新增 16:9（两侧）、官方 5:5 —— **就这几档**。
+        // 档位策略：官方 1:9 / 9:1、16:9（两侧）、官方 5:5 —— **就这几档**。
         // **不做无极调节**（用户 2026-11-23 明确：「已经不需要无极调节了，可以屏蔽掉」）。
         //
         // 最终形态（v0.9.3）：
@@ -502,97 +510,62 @@ object Hooks {
         //   16:9 前档(≈952) 的磁吸范围直接覆盖了 5:5 的中心区，
         //   于是"中心吸附"被吸到 952（横屏中心 1170 → 偏左 218px），
         //   竖屏时两侧 16:9 档把 5:5 夹死 → 表现成"中心没了、全无极"。
+        //
+        // 🔴 2026-12-04 修复 A（用户：「外屏直接上下分屏，拉不到 1:9；得先竖屏左右分屏，
+        //    再切上下分屏才能用 1:9」）
+        //
+        //   根因：外屏（折叠态、sw<600）在**上下分屏**方向从
+        //   `SplitUtilsImpl#getSnapMode` 拿到 snapMode=4（两侧 1:2），
+        //   `DividerSnapAlgorithm` 的目标列表里**根本没有 1:9 / 9:1**，
+        //   于是无论怎么拖都被吸在 1:2。左右分屏方向拿到的是 5（内屏同款），
+        //   所以"先左右再切上下"能停在 10% 位置 —— 那是 `initDividerPosition`
+        //   按占比直接摆过去的，不是档位。
+        //
+        //   ⇒ 这里按系统自己的坐标系（insets 起点 + 轴长 10%/90%）算出 1:9 / 9:1
+        //     的理论位置；系统档位与它相差超过 5% 轴长时，用**系统同一个 id**
+        //     造一个目标补上（id 不变 ⇒ `findSnapTarget` / `setDivideRatio`
+        //     的状态机不受影响，不会出现自造 id 那种「点击区失效」）。
         // ══════════════════════════════════════════════════════════════════════
 
         // 磁吸半径基准 3.5%：三档时代的 5% 是按 40% 屏宽的档距定的，
         // 现在插入 16:9（距中心最近仅 108px）后 5% 会让窗口重叠，故收到 3.5%。
         val baseMagnet = (span * 0.035f).toInt()
 
-        // ① 边缘：**先判定 1:9 / 9:1，再把手势区交还官方**
-        //
-        // 🔴 2026-11-23 修复（用户：「外屏竖屏上下分屏没办法直接拖 1:9，
-        //    拖到最边上直接退出分屏/全屏了，得横屏拖好再旋转过来」）
-        //
-        //   原理（系统 `DividerSnapAlgorithm#snap` 是"所有目标取加权最近"）：
-        //     · 退出分屏目标 id=11 位于 `-dividerSize`（实测 -24），
-        //       且它的 `distanceMultiplier = 0.35` —— 加权后**磁力被放大近 3 倍**；
-        //     · 官方 1:9 目标 id=4 位于 159（外屏竖屏上下分屏，轴长1712）。
-        //   解方程 `(pos+24)/0.35 = 159-pos` ⇒ **pos < 23.4 时系统选 id=11**，
-        //   即"一拖到边上就退出分屏"。
-        //   而本模块原来在 `pos <= 1%`（=17）处直接 `return null` 交还系统，
-        //   17~99 这段（1:9 磁吸窗口 ±59 的下沿之外）同样落到系统 → 一样被 id=11 吃掉。
-        //
-        //   修法：**1% 手势区只用来"退出"，不再先于 1:9 生效**。
-        //   只要松手点离 1:9 的距离**小于**离退出目标的距离，就吸 1:9；
-        //   只有真正贴近屏幕边缘（离退出目标更近）才交还官方去全屏/退出分屏。
-        //   这样「拖到最边上」= 停在 1:9，「再用力甩出去」才退出分屏，与官方语义一致。
-        val loEdge = start + (span * 0.01f).toInt()
-        val hiEdge = start + (span * 0.99f).toInt()
-        // 退出目标的位置与磁力权重，与系统源码逐字一致（id=11 在 -dividerSize）。
-        val dismissA = -divider
-        val dismissB = span - divider
-        if (pos <= loEdge) {
-            val dDismiss = kotlin.math.abs(pos - dismissA) / 0.35f
-            val dFirst = if (first != null) kotlin.math.abs(pos - first!!).toFloat() else Float.MAX_VALUE
-            if (dFirst <= dDismiss && firstObj != null && first != null) {
-                Logx.once("snap-19-edge", "分屏吸附: $pos -> 1:9(边缘内仍比退出更近) position=$first 距退出=${dDismiss.toInt()}")
-                return firstObj
-            }
-            return null
-        }
-        if (pos >= hiEdge) {
-            val dDismiss = kotlin.math.abs(pos - dismissB) / 0.35f
-            val dLast = if (last != null) kotlin.math.abs(pos - last!!).toFloat() else Float.MAX_VALUE
-            if (dLast <= dDismiss && lastObj != null && last != null) {
-                Logx.once("snap-91-edge", "分屏吸附: $pos -> 9:1(边缘内仍比退出更近) position=$last 距退出=${dDismiss.toInt()}")
-                return lastObj
-            }
-            return null
-        }
-
-        // ② 边缘区曾用「1%～25% 一律归 1:9」的**硬性归位**（当年三档时代的遗留写法）。
-        //
-        // 🔴 2026-11-23 修复（用户：「在 16:9 和 1:9 之间的位置拖动分隔条，
-        //    按道理只能吸这两个档位，现在却吸到了 5:5」）
-        //   根因：span=2224 时 loStep=556，而官方 1:9 实际在 364 ——
-        //   于是 364~556 这 192px 被硬吸到 1:9，而 **556~875**（到 16:9 窗口左缘）
-        //   成了"无主区间"：既不在 1:9 的硬归位里，也不在 16:9 的磁吸窗口里，
-        //   最后交给系统 snap()，系统只剩 5:5 一个近邻 → 被吸成 5:5。
-        //   这就是"明明在两档之间，却吸到中心"的原因。
-        //
-        //   改为**与其他档位同等的带半径精确判定**（1:9 / 9:1 同样只在 ±半径内吸附），
-        //   这样 1:9 ↔ 16:9 之间不再有无主区间，也不会中途掉回 5:5。
-        //   边缘 1% 以内由上方 ① 处理（离 1:9 更近就吸 1:9，否则交还官方退出分屏）。
-
-        // ③ 先把所有档位的**位置**算出来，再据此推导互不重叠的磁吸半径。
-        //    `SnapTarget.position` 语义 = 分割线中心距轴起点的像素。
-        //    用系统给自由比例的那个 id **10**（不是自造的 101/102 ——
-        //    自造 id 会被 `setDivideRatio` 写进 `mSplitState`，导致点击区不注册）。
-        // ★★ 2026-11-23 内外屏统一（用户：「外屏的 5:5/16:9/1:9 逻辑和内屏不够一致」）
-        //
-        //   根因一：`SPLIT_SMALL_SIDE_PX = 940` 是当年按**内屏**定的常量
-        //          （1672 × 9/16 ≈ 940）。外屏短边只有 1168，正确的 16:9 小边是 657；
-        //          拿 940 去套外屏 → 占屏 54.9%、越过中心，几何上根本放不下两个档位，
-        //          算出来的位置全乱。`e771af3` 想改成"按屏算"方向是对的，
-        //          但它用 `AppCtx.displayMetrics`（恒为内屏 1672）→ 外屏永远算成 940。
-        //
-        //   根因二：档位坐标与系统的坐标系不同源。
-        //          系统三档严格满足 `(first+last)/2 == mid`，但 `mid` 对应的完整轴长
-        //          `(mid+half)×2` 与我们的 `span`（= display − inset）并不相等：
-        //            内屏横屏 span=2224 vs 完整 2364（差140=挖孔）
-        //            外屏横屏 span=1586 vs 完整 1712（差126=挖孔）
-        //          所以基于 `span` 算绝对坐标必然错位；内屏 inset=0 时看不出来，
-        //          外屏 inset=126 就明显不一致。
-        //
-        //   修法：小边改为**当前分屏所在屏的短边 × 9/16**，档位按"小边贴边"放置，
-        //        再用 `(first+last)/2` 得到的系统真实中心做边界校验。
-        //        内屏仍得 940（与已验证的位置完全一致），外屏得 657，两边/两屏规律统一。
         val half = divider / 2
         // 当前分屏所在屏的尺寸（系统算法自己的字段，== 本屏本方向，与 AppCtx 无关）
         val dispW = (field(o, "mDisplayWidth") as? Int) ?: 0
         val dispH = (field(o, "mDisplayHeight") as? Int) ?: 0
         val shortSide = if (leftRight) dispH else dispW
         val fullAxis = if (leftRight) dispW else dispH
+
+        // ★ 1:9 / 9:1：系统缺档时按轴长补（见上面 2026-12-04 修复 A）
+        // 位置与系统 `getRatioFor1_9` 严格对齐（2026-12-04 真机日志实证）：
+        //   外屏上下分屏 disp=1712 / span=1460（扣了上下 insets）/ first=159 / last=1529；
+        //   内屏 disp=2364 / first=224 / last=2116。
+        //   ⇒ 1:9 = **完整轴长 × 10% − 半条线**，9:1 = **完整轴长 × 90% − 半条线**，
+        //     两者都**不加 insets 起点**。之前写成 `start + 10% span`，
+        //     外屏算成 260（真值 159），凭空多出一级吸附 —— 用户看到「1:9 和 16:9 之间还有一级」。
+        val axis = if (fullAxis > 0) fullAxis else span
+        val p19 = (axis * 0.10f).toInt() - half
+        val p91 = (axis * 0.90f).toInt() - half
+        val tol = (span * 0.05f).toInt().coerceAtLeast(8)
+        // 只有「外屏适配」开关打开时才补档；关掉就完全交还系统（连内屏都不碰）。
+        val allowFill = Cfg.outerSplit
+        val sysHas19 = !allowFill || (first != null && kotlin.math.abs(first!! - p19) <= tol)
+        val sysHas91 = !allowFill || (last != null && kotlin.math.abs(last!! - p91) <= tol)
+        val firstPos = if (sysHas19) first else p19
+        val lastPos = if (sysHas91) last else p91
+        // id 固定用官方 1:9 / 9:1 的 `snapPosition`（4 / 3）：
+        // 沿用旧首尾档的 id（snapMode=4 时是普通 1:2 档）会被 `findSnapTarget`
+        // 按「普通首档」重新映射回 1:2，白补。
+        val firstEff = if (sysHas19) firstObj else buildSnapTarget(o, p19, 4)
+        val lastEff = if (sysHas91) lastObj else buildSnapTarget(o, p91, 3)
+        if (allowFill && (!sysHas19 || !sysHas91)) {
+            Logx.once("split-19-fill-$dispW-$dispH-$leftRight",
+                "分屏档位: 系统缺 1:9/9:1 档（first=$first last=$last），按轴长补 " +
+                    "1:9=$p19 9:1=$p91（屏=${dispW}x$dispH 轴长=$fullAxis 左右=$leftRight）")
+        }
+
         // 小边：按本屏短边算 16:9；算不出来才退回老常量。
         val small = if (shortSide > 0) (shortSide * 9f / 16f).toInt()
                     else Constants.SPLIT_SMALL_SIDE_PX
@@ -602,24 +575,24 @@ object Hooks {
         val p16b = if (canSlots) fullAxis - small - half else -1
         // 边界校验：档位必须落在「1:9 ~ 9:1」之间，且不得越过中心 —— 否则两侧戳在一起。
         val sysMid = mid
-        val okA = p16a > 0 && (first == null || p16a > first!!) && (sysMid == null || p16a < sysMid!!)
-        val okB = p16b > 0 && (last == null || p16b < last!!) && (sysMid == null || p16b > sysMid!!)
+        val okA = p16a > 0 && (firstPos == null || p16a > firstPos) && (sysMid == null || p16a < sysMid)
+        val okB = p16b > 0 && (lastPos == null || p16b < lastPos) && (sysMid == null || p16b > sysMid)
         val pA = if (okA) p16a else -1
         val pB = if (okB) p16b else -1
         Logx.once("slots-$dispW-$dispH-$leftRight",
             "分屏档位: 屏=${dispW}x${dispH} 左右=$leftRight 轴长=$fullAxis 短边=$shortSide " +
-                "小边=$small 1:9=$first 16:9左=$pA 5:5=$sysMid 16:9右=$pB 9:1=$last")
+                "小边=$small 1:9=$firstPos 16:9左=$pA 5:5=$sysMid 16:9右=$pB 9:1=$lastPos")
 
         // ★ 自适应磁吸半径：基准 3.5%，但绝不允许相邻档位窗口相交。
         //   做法 = min(基准, 每一对相邻档位间距的一半)。
         //   这样内屏横屏能用到完整的 ±77px 手感，而外屏（16:9 距中心仅 108px）
         //   会自动收窄到 ±54px，两档依然分开，不会"一拖就吸回 5:5"。
         val anchor = mutableListOf<Int>()
-        if (first != null) anchor.add(first)
+        firstPos?.let { anchor.add(it) }
         if (pA > 0) anchor.add(pA)
-        if (mid != null) anchor.add(mid)
+        mid?.let { anchor.add(it) }
         if (pB > 0) anchor.add(pB)
-        if (last != null) anchor.add(last)
+        lastPos?.let { anchor.add(it) }
         anchor.sort()
         var gapMin = Int.MAX_VALUE
         for (i in 0 until anchor.size - 1) {
@@ -631,14 +604,32 @@ object Hooks {
         Logx.once("magnet-$span-$mid",
             "分屏吸附半径: span=$span 基准=$baseMagnet 实际=$snapMagnet 最小档距=$gapMin 档位=$anchor")
 
-        // ④ 各档判定（1:9 → 16:9 → 5:5 全部**同等待遇**，都是带半径的精确吸附，互不侵占）
-        if (firstObj != null && first != null && kotlin.math.abs(pos - first) <= snapMagnet) {
-            Logx.once("snap-19a", "分屏吸附: $pos -> 官方 1:9 position=$first（半径=$snapMagnet）")
-            return firstObj
+        // ② 1:9 / 9:1 的**外侧**（比 1:9 更靠边）：交还系统，让官方按「距离 + 速度」判定
+        //    是停在 1:9 还是退出分屏进全屏。
+        //
+        //    🔴 2026-12-04 修复 B（用户：「1:9 状态去拖手柄达成全屏时有些困难，
+        //       外屏小、甩动手柄的距离短，很难达成全屏」）
+        //      旧逻辑在 1% 边缘之外还有一段「最近档兜底」，把 1:9 外侧的
+        //      18~134px 整段又吸回 1:9 —— 用户必须一口气拖到 ≤17px（1%）才可能退出，
+        //      外屏轴长本来就短，等于几乎拖不到。
+        //      现在外侧**不再兜底**：系统自己的加权（退出目标权重 0.35）会把
+        //      1:9 外侧的落点正确分给「1:9」或「全屏」，与内屏一致；
+        //      想要更省力地全屏，另有 [hookFlingBoost] 把甩动阈值降到系统的一半。
+        val outFirst = firstPos != null && pos < firstPos - snapMagnet
+        val outLast = lastPos != null && pos > lastPos + snapMagnet
+        if (outFirst || outLast) {
+            Logx.once("snap-outside-$leftRight", "分屏吸附: $pos 在 1:9/9:1 外侧 → 交还系统判定")
+            return null
         }
-        if (lastObj != null && last != null && kotlin.math.abs(pos - last) <= snapMagnet) {
-            Logx.once("snap-19b", "分屏吸附: $pos -> 官方 9:1 position=$last（半径=$snapMagnet）")
-            return lastObj
+
+        // ④ 各档判定（1:9 → 16:9 → 5:5 全部**同等待遇**，都是带半径的精确吸附，互不侵占）
+        if (firstEff != null && firstPos != null && kotlin.math.abs(pos - firstPos) <= snapMagnet) {
+            Logx.once("snap-19a", "分屏吸附: $pos -> 1:9 position=$firstPos（半径=$snapMagnet）")
+            return firstEff
+        }
+        if (lastEff != null && lastPos != null && kotlin.math.abs(pos - lastPos) <= snapMagnet) {
+            Logx.once("snap-19b", "分屏吸附: $pos -> 9:1 position=$lastPos（半径=$snapMagnet）")
+            return lastEff
         }
         if (pA > 0 && kotlin.math.abs(pos - pA) <= snapMagnet) {
             Logx.once("snap-169a", "分屏吸附: $pos -> 16:9 前侧 position=$pA（小边=$small 半径=$snapMagnet）")
@@ -663,16 +654,16 @@ object Hooks {
         // ⑥ 兜底：落到最近的一个已知档位 —— **保证任何松手位置都有明确归属**，
         //    不会出现"两档之间的空隙被系统吸去 5:5"。
         //    这是用户明确要的语义：「在 16:9 和 1:9 之间拖动，只能吸这两个档位之一」。
-        //    只在①已排除的 1% 边缘之外生效，所以不会影响全屏/退出分屏手势。
+        //    只在 1:9 ~ 9:1 之间生效（外侧已由 ② 交还系统）。
         var bestObj: Any? = null
         var bestDist = Int.MAX_VALUE
         run {
             val cand = ArrayList<Pair<Any, Int>>()
-            if (firstObj != null && first != null) cand.add(firstObj to first)
+            if (firstEff != null && firstPos != null) cand.add(firstEff to firstPos)
             if (pA > 0) target(pA, 10)?.let { cand.add(it to pA) }
             if (midObj != null && mid != null) cand.add(midObj to mid!!)
             if (pB > 0) target(pB, 10)?.let { cand.add(it to pB) }
-            if (lastObj != null && last != null) cand.add(lastObj to last!!)
+            if (lastEff != null && lastPos != null) cand.add(lastEff to lastPos)
             for ((obj, p) in cand) {
                 val dd = kotlin.math.abs(pos - p)
                 if (dd < bestDist) { bestDist = dd; bestObj = obj }
@@ -684,6 +675,79 @@ object Hooks {
         }
         null
     }.onFailure { Logx.e("构造分屏吸附目标失败", it) }.getOrNull()
+
+    /**
+     * **1:9 / 9:1 附近甩动更容易退出到全屏**（2026-12-04 修复 B 的配套优化）。
+     *
+     * 用户原话：「1:9 状态去拖动手柄达成全屏时有些困难，外屏小，甩动手柄的距离短，
+     * 很难达成全屏」。
+     *
+     * ## 系统行为
+     * `DividerView` 松手时调 `DividerSnapAlgorithm#calculateSnapTarget(position, velocity, true)`：
+     * 只有速度超过 `mFlingVelocityThreshold`（约 800dp/s）且方向朝外，才返回退出目标
+     * （id=11/12，进全屏）；否则走 `snap(position, true)` 的加权就近。
+     * 外屏轴长只有内屏的约 3/4，同样手感甩出来的行程更短、末速度更低，于是经常「差一点点」。
+     *
+     * ## 做法
+     * 只在外屏、且当前位置已经贴在 1:9 / 9:1 那一侧的窄带内（±15% 轴长）时，
+     * 把阈值降到系统的一半（[FLING_BOOST]），直接返回系统自己的退出目标。
+     * 其余情况一律 `proceed()` —— 不改变内屏行为，也不改变「慢拖到边 = 1:9」的语义。
+     */
+    private fun hookFlingBoost(m: MainHook, cl: ClassLoader): Int {
+        val cls = SoScSupport.findClass(cl, SoScSupport.DIVIDER_SNAP) ?: return 0
+        val method = SoScSupport.methodOf(cls, "calculateSnapTarget", 3) ?: run {
+            Logx.e("1:9 甩动: 找不到 calculateSnapTarget/3")
+            return 0
+        }
+        return if (m.hookExecutable(method, XposedInterface.Hooker { chain ->
+            val algo = chain.thisObject ?: return@Hooker chain.proceed()
+            if (!Cfg.outerSplit) return@Hooker chain.proceed()
+            val pos = chain.getArg(0) as? Int ?: return@Hooker chain.proceed()
+            val velocity = chain.getArg(1) as? Float ?: return@Hooker chain.proceed()
+            if (chain.getArg(2) as? Boolean == false) return@Hooker chain.proceed()
+            if (!isOuterAlgorithm(algo)) return@Hooker chain.proceed()
+            val lr = field(algo, "mIsLeftRightSplit") as? Boolean ?: return@Hooker chain.proceed()
+            val full = (field(algo, if (lr) "mDisplayWidth" else "mDisplayHeight") as? Int) ?: 0
+            if (full <= 0) return@Hooker chain.proceed()
+            val first = field(algo, "mFirstSplitTarget")?.let { field(it, "position") as? Int }
+            val last = field(algo, "mLastSplitTarget")?.let { field(it, "position") as? Int }
+            val band = (full * 0.15f).toInt()
+            // 读不到系统阈值就完全不介入（不猜一个数字当阈值）。
+            val base = flingThreshold(algo) ?: return@Hooker chain.proceed()
+            val boost = base * FLING_BOOST
+            if (first != null && pos <= first + band && velocity < -boost) {
+                val dismiss = field(algo, "mDismissStartTarget")
+                if (dismiss != null) {
+                    Logx.once("fling19-s-$full",
+                        "1:9 甩动: pos=$pos v=${velocity.toInt()} 阈值=${boost.toInt()} → 退出到全屏（前侧）")
+                    return@Hooker dismiss
+                }
+            }
+            if (last != null && pos >= last - band && velocity > boost) {
+                val dismiss = field(algo, "mDismissEndTarget")
+                if (dismiss != null) {
+                    Logx.once("fling19-e-$full",
+                        "1:9 甩动: pos=$pos v=${velocity.toInt()} 阈值=${boost.toInt()} → 退出到全屏（后侧）")
+                    return@Hooker dismiss
+                }
+            }
+            chain.proceed()
+        })) 1 else 0
+    }
+
+    /** 外屏判定：算法对象不一定带 Context，用 SystemUI 进程的屏幕短边判定（外 1168 / 内 1672）。 */
+    private fun isOuterAlgorithm(algo: Any): Boolean {
+        val ctx = AppCtx.get() ?: return false
+        val dm = ctx.resources.displayMetrics
+        return minOf(dm.widthPixels, dm.heightPixels) < OUTER_SHORT_SIDE_MAX
+    }
+
+    /** 系统的甩动阈值（px/s）：`mFlingVelocityThreshold` 在不同版本上是 int 或 float。 */
+    private fun flingThreshold(algo: Any): Float? = when (val v = field(algo, "mFlingVelocityThreshold")) {
+        is Float -> v
+        is Int -> v.toFloat()
+        else -> null
+    }
 
     // ---------------- 多分屏（≥3 应用）栏隐藏 ----------------
 

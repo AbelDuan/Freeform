@@ -1529,3 +1529,56 @@ relayout 里的"对账"、以及重开自身的重试；每条都要"关窗→�
 **剩下的免重启线索**：MIUI 的**用户拖动**路径是由 **shell 侧**算新 bounds 并推下去的（拖动时装饰/触摸区跟着走，
 这是用户日常验证过的）。若拖动路径同样走 SystemUI 的 WCT（探针可验），就能在旋转后**借用同一条路径**把记忆矩形推下去 ——
 既不是 v0.4.10 的"自造 bounds"（装饰不跟），也不是写 scale 字段（两套坐标）。**待验**。
+
+## 2026-12-04 外屏上下分屏拉不到 1:9 / 1:9 退全屏太费劲
+
+### 现象（用户原话）
+1. 外屏直接进**上下分屏**，分隔条拖不到 1:9（只能停在 1:2 附近）；先切到左右分屏、再切回上下，才能保留 1:9。
+2. 已经在 1:9 时，往边上拖手柄很难进全屏 —— 外屏小，甩动手柄的距离短。
+
+### 根因
+1. `SplitUtilsImpl#getSnapMode` 给**外屏上下分屏**返回 4（两侧 1:2），`DividerSnapAlgorithm`
+   的目标列表里根本没有 1:9/9:1；**左右分屏**返回 5，所以「左右 → 上下」时
+   `initDividerPosition` 把分隔条按 10% 占比直接摆过去，看起来像 1:9（那不是档位）。
+   - 另有两处静默失效：`hookGetSnapMode` 里 `force==true 交还系统` 的闸门；
+     `hookRatio19` 依赖 `isFold()` / `isFoldedState()` 两个私有方法名，取不到就永不true。
+2. `snap()` hook 在 1:9 外侧还有「最近档兜底」：18~134px 的落点全被吸回 1:9，
+   用户必须一口气拖到 ≤1%（17px）才可能退出；外屏轴长本来就短，等于拖不到。
+
+### 修复
+- **补档**（Hooks.kt `splitRatioTarget`）：按系统坐标系（insets 起点 + 轴长 10%/90%）
+  算 1:9/9:1 理论位置；与系统档位偏差 >5% 轴长时，用**官方 id 4/3** 造目标补上
+  （id 不变 ⇒ `findSnapTarget` / `setDivideRatio` 状态机不受影响）。
+  `outer_split` 开关关闭时完全不补。
+- **放行**（OuterSplitDirection.kt）：`getSnapMode` 去掉 force 闸门；
+  `supportSplitRatio1_9` 改用 `isOuterScreen`（`screenType` 读不到时按短边 1168/1672 判定），
+  不再依赖 `isFold()`。
+- **外侧交还**（Hooks.kt `snap()`）：1:9/9:1 外侧一律 `return null` 交还系统 ——
+  系统自己的加权（退出目标权重 0.35）与内屏完全一致，不再被「最近档」吸回。
+- **甩动加速**（Hooks.kt `hookFlingBoost`）：外屏、位置在 1:9 窄带（±15% 轴长）内、
+  朝外甩且速度 ≥ 系统阈值 0.45 倍 → 直接返回 `mDismissStartTarget/EndTarget`（进全屏）。
+
+### 真机验证（logcat tag `OS4FreeFromX`）
+- `分屏档位: 系统缺 1:9/9:1 档 … 按轴长补 1:9=… 9:1=…`
+- `分屏吸附: N -> 1:9 position=…` / `snap-outside-… 交还系统判定`
+- `1:9 甩动: pos=… v=… 阈值=… → 退出到全屏`
+- 回归：上下分屏依次拖 10% / 16:9 / 50% / 90% 四档都能吸住；轻甩 1:9 → 全屏；
+  慢拖到最边上仍停在 1:9（不会误退）。
+
+### 2026-12-04 追加：补档位置差半个线宽（用户：「多了一级吸附，比 1:9 大一点，点一下才回正常」）
+补档最初写成 `start + 10% 轴长`，而系统 `getRatioFor1_9` 的位置是
+`10% 轴长 − 半条线宽`（外屏 1712 轴：171 vs 实测 159）。于是拖到边缘会先吸在 171，
+点击窄侧时系统按自己的公式回到 159 —— 看起来像"多了一级吸附、点一下才归位"。
+修正：`p19 = start + 10% span − half`、`p91 = start + 90% span + half`。
+
+### 2026-12-04 再修：系统首档位置有两套（159 / 285），并存时表现为「多一级吸附 + 多次震动」
+真机日志（外屏上下分屏 1168x1712，同一个 `DividerSnapAlgorithm`）：
+```
+17:10:08  first=159 last=1529 mid=844 snapMode=5   ← 10% 轴长 − 半条线（正确）
+17:10:08  first=285 last=1403 mid=844 snapMode=5   ← 多算了顶部 inset 126
+```
+两条重建路径给出的首档差 126px；模块补的 159 与系统残留的 285 同时存在，
+拖动时就被吸两次、震两次。修法：在吸附入口（`Hooks.splitRatioTarget`）调用
+`OuterSplitDirection.normalizeTargets(algo)`，把 `mFirstSplitTarget` / `mLastSplitTarget`
+连同 `mTargets` 里的同一个对象一起换成 159 / 1528。日志可见
+`[外屏方向] 档位校正: mFirstSplitTarget 285 → 159`。

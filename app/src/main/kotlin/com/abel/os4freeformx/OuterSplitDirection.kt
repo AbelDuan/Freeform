@@ -32,6 +32,9 @@ object OuterSplitDirection {
 
     private const val TAG = "[外屏方向]"
 
+    /** 外屏短边上限（px）：外屏 1168 / 内屏 1672，取中间值判定折叠态。 */
+    private const val OUTER_SHORT_SIDE_MAX = 1300
+
     /** 内屏使用的 snapMode（系统 `getSnapMode` 在折叠屏内屏恒返回它）。 */
     private const val SNAP_MODE_INNER = 5
 
@@ -88,7 +91,8 @@ object OuterSplitDirection {
         runCatching { ok += hookGetSnapMode(m, cl) }.onFailure { Logx.e("$TAG 挂 getSnapMode 失败", it) }
         runCatching { ok += hookRatio19Tap(m, cl) }.onFailure { Logx.e("$TAG 挂 1:9 点击切换 失败", it) }
         runCatching { ok += hookTopBottomFeature(m, cl) }.onFailure { Logx.e("$TAG 挂 supportTopBottomSplitFeature 失败", it) }
-        if (ok > 0) Logx.always("$TAG 已挂 $ok/6（开关=${Cfg.outerSplit}）")
+        runCatching { ok += hookGetSnapAlgorithm(m, cl) }.onFailure { Logx.e("$TAG 挂 getSnapAlgorithm 失败", it) }
+        if (ok > 0) Logx.always("$TAG 已挂 $ok/7（开关=${Cfg.outerSplit}）")
         else Logx.e("$TAG 一个都没挂上")
     }
 
@@ -301,15 +305,14 @@ object OuterSplitDirection {
         return if (m.hookExecutable(method, XposedInterface.Hooker { chain ->
                 val r = chain.proceed()
                 if (r == true || !Cfg.outerSplit) return@Hooker r
-                // 只在「折叠态（外屏）」上补；内屏该为 true 时原本就是 true，走不到这里
-                val folded = chain.thisObject?.let { runCatching { SoScSupport.call(it, "isFoldedState") }.getOrNull() } as? Boolean
-                val isFold = chain.thisObject?.let { runCatching { SoScSupport.call(it, "isFold") }.getOrNull() } as? Boolean
-                if (isFold == true && folded != false) {
-                    Logx.once("outer-ratio19", "$TAG 外屏放行 1:9 分屏比例")
-                    true
-                } else {
-                    r
-                }
+                val self = chain.thisObject ?: return@Hooker r
+                // 🔴 2026-12-04：原来靠 `isFold()` + `isFoldedState()` 两个 MIUI 私有方法判定，
+                //   名称一旦对不上（静默 runCatching → null）就**永远不放行**，外屏 1:9 直接消失。
+                //   改用与 [isOuterScreen] 同一套判定（Configuration.screenType / 屏幕短边），
+                //   内屏本来该为 true，走不到这里；只有折叠外屏会落到下面。
+                if (!isOuterScreen(self)) return@Hooker r
+                Logx.once("outer-ratio19", "$TAG 外屏放行 1:9 分屏比例")
+                true
             })) 1 else 0
     }
 
@@ -370,12 +373,106 @@ object OuterSplitDirection {
                 if (orig == SNAP_MODE_INNER) return@Hooker orig
                 val self = chain.thisObject ?: return@Hooker orig
                 // (fallback, W, H, isLeftRight, force, resources)
-                if (chain.args.getOrNull(4) as? Boolean == true) return@Hooker orig  // force 时交还系统
+                // 🔴 2026-12-04：force=true 只是「初始化早期用 fallback 兜底」，与外屏无关；
+                //   原来把它当闸门 → 分屏建立那一刻若带 force，外屏就退回 snapMode=4，
+                //   档位里没有 1:9（用户「上下分屏拉不到 1:9」的另一条路径）。
                 if (!isOuterScreen(self)) return@Hooker orig
                 Logx.once("outer-snap-$orig", "$TAG 外屏 snapMode $orig → $SNAP_MODE_INNER（与内屏同款 1:9/5:5/9:1）")
                 SNAP_MODE_INNER
             })) 1 else 0
     }
+
+    /**
+     * `SplitLayout#getSnapAlgorithm(Context, Rect)` 返回后立刻校正首尾档几何。
+     *
+     * ## 现场（2026-12-04 真机日志）
+     * 同一个外屏上下分屏（1168x1712），系统两次重建算法给出的首档位置不一样：
+     * ```
+     * 17:10:08  first=159 last=1529 mid=844 snapMode=5      ← 10% 轴长 - 半条线（正确）
+     * 17:10:08  first=285 last=1403 mid=844 snapMode=5      ← 多算了顶部 inset 126（偏大）
+     * 20:22:51  first=285 ...
+     * ```
+     * 于是拖动时 1:9 之外还会被 285 吸一次，震动也会多一次
+     * （用户：「1:9 和 16:9 之间还有一级吸附，震动好几次」）。
+     *
+     * 这里把算法自己的 `mFirstSplitTarget` / `mLastSplitTarget`（以及 `mTargets` 里的同一个对象）
+     * 换成正确几何的新对象 —— 预览、震动、点击归位都读这几个字段，统一之后就只剩一套。
+     */
+    private fun hookGetSnapAlgorithm(m: MainHook, cl: ClassLoader): Int {
+        val cls = SoScSupport.findClass(cl, CLS_SPLIT_LAYOUT) ?: return 0
+        val method = SoScSupport.methodOf(cls, "getSnapAlgorithm", 2) ?: run {
+            Logx.e("$TAG 找不到 SplitLayout#getSnapAlgorithm/2")
+            return 0
+        }
+        return if (m.hookExecutable(method, XposedInterface.Hooker { chain ->
+            val r = chain.proceed()
+            if (Cfg.outerSplit && r != null) runCatching { fixTargetGeometry(r) }
+                .onFailure { Logx.e("$TAG 校正档位几何失败", it) }
+            r
+        })) 1 else 0
+    }
+
+    /**
+     * 供 [Hooks.splitRatioTarget] 在每次吸附前调用：保证算法首尾档就是真实 1:9 / 9:1。
+     *
+     * `getSnapAlgorithm` 的 hook 在本机不一定命中（真机 0.9.17 实测没有校正日志），
+     * 所以在**真正的吸附入口**再校正一次；已经正确时只做一次字段比较，开销可忽略。
+     */
+    internal fun normalizeTargets(algo: Any) = fixTargetGeometry(algo)
+
+    /** 见 [hookGetSnapAlgorithm]。 */
+    private fun fixTargetGeometry(algo: Any) {
+        val lr = SoScSupport.boolField(algo, "mIsLeftRightSplit") ?: return
+        val axis = (if (lr) SoScSupport.intField(algo, "mDisplayWidth")
+                    else SoScSupport.intField(algo, "mDisplayHeight")) ?: return
+        if (axis <= 0) return
+        val half = (SoScSupport.intField(algo, "mDividerSize") ?: 0) / 2
+        fixOne(algo, "mFirstSplitTarget", (axis * 0.10f).toInt() - half, axis, 4)
+        fixOne(algo, "mLastSplitTarget", (axis * 0.90f).toInt() - half, axis, 3)
+    }
+
+    /**
+     * 把 [fieldName] 指向的档位改到 [want]（偏差 ≤2% 轴长时不动）。
+     * id（`snapPosition`）沿用原对象，保证 `findSnapTarget` / `setDivideRatio` 的状态机认得。
+     */
+    private fun fixOne(algo: Any, fieldName: String, want: Int, axis: Int, defaultId: Int) {
+        val old = SoScSupport.field(algo, fieldName) ?: return
+        val pos = SoScSupport.intField(old, "position") ?: return
+        if (kotlin.math.abs(pos - want) <= axis / 50) return
+        val id = SoScSupport.intField(old, "snapPosition") ?: defaultId
+        val fresh = newSnapTarget(algo, old, want, id) ?: return
+        SoScSupport.setField(algo, fieldName, fresh)
+        // `mTargets` 可能是不可变的 `Arrays$ArrayList`（`Arrays.asList`）—— 直接改会抛
+        // UnsupportedOperationException，所以整体复制成 ArrayList 再写回字段。
+        val targets = SoScSupport.field(algo, "mTargets") as? List<*>
+        if (targets != null) {
+            var replaced = false
+            val copy = ArrayList<Any?>(targets.size)
+            for (t in targets) {
+                if (t === old) { copy.add(fresh); replaced = true } else copy.add(t)
+            }
+            if (replaced) SoScSupport.setField(algo, "mTargets", copy)
+        }
+        Logx.once("fix19-$fieldName-$want",
+            "$TAG 档位校正: $fieldName $pos → $want（id=$id 轴长=$axis）")
+    }
+
+    /** 仿 `SnapTarget` 构造（非静态内部类，第一个参数是外部实例）。 */
+    private fun newSnapTarget(algo: Any, sample: Any, position: Int, id: Int): Any? = runCatching {
+        for (c in sample.javaClass.declaredConstructors) {
+            val pts = c.parameterTypes
+            val args: Array<Any?> = when {
+                pts.size == 4 && pts[0] == algo.javaClass -> arrayOf(algo, position, id, 1.0f)
+                pts.size == 3 && pts[0] == algo.javaClass -> arrayOf(algo, position, id)
+                pts.size == 3 && pts[0] == java.lang.Integer.TYPE -> arrayOf(position, id, 1.0f)
+                pts.size == 2 && pts[0] == java.lang.Integer.TYPE -> arrayOf(position, id)
+                else -> continue
+            }
+            c.isAccessible = true
+            return@runCatching c.newInstance(*args)
+        }
+        null
+    }.getOrNull()
 
     /**
      * 判定当前是否处在**外屏（折叠态）**。
@@ -387,12 +484,30 @@ object OuterSplitDirection {
      * 而折叠后外屏**自己就是默认屏**，恒为 false（真机踩过）。
      */
     private fun isOuterScreen(self: Any): Boolean {
-        val ctx = SoScSupport.field(self, "mContext") as? android.content.Context ?: return false
+        // 2026-12-04：SplitUtilsImpl 不一定持有 mContext（外屏 snapMode 改写的入口就是它），
+        // 只读 self.mContext 会静默判成「不是外屏」→ 整段外屏适配失效。
+        // 依次尝试：调用者 → SoScUtilsImpl 单例 → 进程 Application context。
+        val ctx = SoScSupport.field(self, "mContext") as? android.content.Context
+            ?: SoScSupport.field(SoScSupport.soScUtils(self.javaClass.classLoader), "mContext") as? android.content.Context
+            ?: AppCtx.get()
+            ?: return false
+        return screenTypeOf(ctx) != 0
+    }
+
+    /**
+     * `Configuration.screenType`：0 = 内屏展开，非 0 = 折叠外屏（MIUI 私有字段，与
+     * `MultiTaskingDeviceUtils.isExpand()` 同源）。
+     *
+     * 读不到时按屏幕短边判定：外屏 1168、内屏 1672，两者差距足够大。
+     */
+    private fun screenTypeOf(ctx: android.content.Context): Int {
         val st = runCatching {
             val cfg = ctx.resources.configuration
             cfg.javaClass.getField("screenType").getInt(cfg)
-        }.getOrNull() ?: return false
-        return st != 0
+        }.getOrNull()
+        if (st != null) return st
+        val dm = ctx.resources.displayMetrics
+        return if (minOf(dm.widthPixels, dm.heightPixels) < OUTER_SHORT_SIDE_MAX) 1 else 0
     }
 
     /**
