@@ -54,6 +54,8 @@ object Cfg {
     @Volatile var edgeFreeformFront = Constants.DEF_EDGE_FREEFORM_FRONT
     /** 通知栏下滑开小窗（解除 canNotificationSlide 的应用限制） */
     @Volatile var notificationSlide = Constants.DEF_NOTIFICATION_SLIDE
+    /** 媒体超级岛下拉开小窗（媒体卡上向下拖 → 当前媒体应用变 freeform 小窗） */
+    @Volatile var mediaIslandPull = Constants.DEF_MEDIA_ISLAND_PULL
     // ── 旋屏三项（2026-11-20 自 OS4 Themer 移植）──
     /** 方向不一致时弹出旋转按钮。 */
     @Volatile var rotationHint = Constants.DEF_ROTATION_HINT
@@ -215,6 +217,7 @@ object Cfg {
             multiFreeform = Store.getBool(cr, Constants.K_MULTI_FREEFORM, Constants.DEF_MULTI_FREEFORM)
             edgeFreeformFront = Store.getBool(cr, Constants.K_EDGE_FREEFORM_FRONT, Constants.DEF_EDGE_FREEFORM_FRONT)
             notificationSlide = Store.getBool(cr, Constants.K_NOTIFICATION_SLIDE, Constants.DEF_NOTIFICATION_SLIDE)
+            mediaIslandPull = Store.getBool(cr, Constants.K_MEDIA_ISLAND_PULL, Constants.DEF_MEDIA_ISLAND_PULL)
             readRotationPrefs(cr)
             parseAssign(Store.getString(cr, Constants.K_NBI_ASSIGN, Constants.DEF_NBI_ASSIGN) ?: Constants.DEF_NBI_ASSIGN)
             magicWindow = Store.getBool(cr, Constants.K_MAGIC_WINDOW, Constants.DEF_MAGIC_WINDOW)

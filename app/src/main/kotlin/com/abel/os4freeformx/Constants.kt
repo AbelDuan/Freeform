@@ -93,6 +93,12 @@ object Constants {
     const val K_NOTIFICATION_SLIDE = "notification_slide"
     /** 不限制小窗数量（多小窗） */
     const val K_MULTI_FREEFORM = "multi_freeform"
+    /**
+     * 媒体超级岛下拉开小窗：媒体岛展开后，在卡片上向下拖，直接把当前媒体应用
+     * 拉成小窗（外卖/打车这类服务岛本来就有「下拉→小窗」的交互，媒体岛没有）。
+     * 实现见 MediaIslandPull.kt。
+     */
+    const val K_MEDIA_ISLAND_PULL = "media_island_pull"
     /** 贴边小窗强制前台 */
     const val K_EDGE_FREEFORM_FRONT = "edge_freeform_front"
 
@@ -214,6 +220,8 @@ object Constants {
     const val DEF_MULTI_FREEFORM = true
     const val DEF_EDGE_FREEFORM_FRONT = true
     const val DEF_NOTIFICATION_SLIDE = true
+    /** 媒体超级岛下拉开小窗（默认开）。 */
+    const val DEF_MEDIA_ISLAND_PULL = true
 
     // ---- 目标类（HyperOS 4 / Android 17 实测确认）----
     /** wm shell 小窗装饰（systemui 进程，来自 /system_ext/framework/Miui-WindowManager-Shell.jar） */

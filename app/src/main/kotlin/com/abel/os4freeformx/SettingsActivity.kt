@@ -238,6 +238,13 @@ class SettingsActivity : Activity() {
             Cfg.notificationSlide
         ) { Cfg.notificationSlide = it }
 
+        section("超级岛")
+        switchRow(
+            "媒体岛下拉出小窗（展开后往下拉 → 当前媒体应用变小窗）",
+            Constants.K_MEDIA_ISLAND_PULL,
+            Cfg.mediaIslandPull
+        ) { Cfg.mediaIslandPull = it }
+
         section("手势")
         // 角滑已下线（2026-10-02）：该手势需要吞 MIUI 输入流才能屏蔽系统手势，
         // 而这条链路会 ANR → SystemUI 被杀，故整体移除。设置项一并移除。

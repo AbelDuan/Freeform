@@ -138,6 +138,17 @@ object Hooks {
         installImmersive(m, cl)
         installRatioMenu(m, cl)
         runCatching { SplitTest.install(cl) }.onFailure { Logx.e("分屏测试入口失败", it) }
+        // ★★★ 媒体超级岛「下拉出小窗」（2026-12-05）
+        //   外卖/打车这类服务岛展开后下拉可以直接拉成小窗，媒体岛没有。
+        //   实现在插件 ClassLoader 出现 DynamicIslandWindowView 之后挂 onTouchEvent，
+        //   只接管「媒体岛 + 展开态 + 纵向下拉」这一种触摸。见 MediaIslandPull.kt。
+        // ★ 关闭媒体卡下拉 → 直接以小窗打开当前媒体应用（2026-12-05）
+        //   只旁听手势，不接管事件、不派发岛事件、不碰岛的状态机：
+        //     · 手感/动画与系统悬浮通知完全解耦，不会卡 heads-up
+        //     · 打开方式等价 `am start --windowingMode 5`
+        //   岛要收起时用系统自带的上滑手势（那条没被动过）。
+        runCatching { MediaIslandPull.install(m, cl) }
+            .onFailure { Logx.e("媒体岛下拉安装失败", it) }
 
         // ★★★ 分屏四项（2026-10-26 移植自 HyperRefine，AGPL-3.0，各自独立文件）
         //   1) 解除分屏方向限制（+ 方向判定兼容层）—— 折叠屏横屏也能上下分屏、竖屏也能左右
