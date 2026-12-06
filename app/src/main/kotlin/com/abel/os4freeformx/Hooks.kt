@@ -41,8 +41,23 @@ object Hooks {
      */
     private const val KEY_LAST_SPLIT_RATIO = "split:last"
 
+    /**
+     * 把 Java 侧的 `LogUtil` 接到本模块的日志上（`Logx`）。
+     *
+     * <p>旋屏三件套与 ForceOrient 都是纯 Java，日志只经 `LogUtil`；
+     * 而 `LogUtil` 的 sink 原来只在 `installSystemUi` 里挂 —— 于是 system_server 里
+     * `ForceOrient` 的「已安装 N 个方向 hook」被 `logAlways()` 的空 sink 直接丢掉，
+     * 排查注入问题时看不到任何痕迹（2026-12-06 真机发现）。两边都挂一次即可。
+     */
+    private fun attachLogSink() {
+        LogUtil.setSink(object : LogUtil.Sink {
+            override fun always(msg: String) = Logx.always(msg)
+        })
+    }
+
     fun installSystemServer(m: MainHook, cl: ClassLoader) {
         Logx.always("installSystemServer: remember=${Cfg.rememberBounds}")
+        attachLogSink()
         installLaunchBounds(m, cl)
         // ★ 注：小窗「无极调节」（FreeRatio.kt）已在 v0.7.0 整体移除，system_server 侧不留任何相关 hook。
 
@@ -249,9 +264,7 @@ object Hooks {
         //   ⚠️ 亮/熄屏、解锁、折叠状态的广播与 DisplayListener 都在
         //   InnerRotationHost.ensureScreenWatchers 内部自己注册，
         //   这里**不要再重复装**，否则同一个事件会被处理两遍。
-        LogUtil.setSink(object : LogUtil.Sink {
-            override fun always(msg: String) = Logx.always(msg)
-        })
+        attachLogSink()
         // 折叠期间的触摸拦截：用 SystemUI 自带的 InputMonitor + pilferPointers。
         // 不创建窗口 ⇒ 不可能像上一次那样把整块屏幕（含锁屏）锁死。
         runCatching { FoldTouchBlock.attach(cl) }.onFailure { Logx.e("折叠触摸屏蔽初始化失败", it) }
