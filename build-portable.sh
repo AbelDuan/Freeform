@@ -133,10 +133,24 @@ if [ "$BUILD_MODE" = aapt2 ]; then
     echo "== 1/7 aapt2 compile =="
     ( cd "$HERE" && run_tool "$AAPT2" compile --dir ./app/src/main/res -o ./build/res.zip )
 
+    # 清单里的 versionCode/versionName 以 module.prop 为准（单一来源）。
+    # ⚠️ 不要指望 aapt2 的 --version-code/--version-name：本机这条链路上被忽略过
+    #    （2026-12-06：module.prop 写着 362 / 0.9.20，装出来还是清单里的 347 / 0.9.5，
+    #     后果是覆盖安装变成降级、LSPosed 也不会换 codePath）。所以先写一份打过补丁的
+    #    副本，再拿副本去 link —— 与仓库里的 build.sh 保持一致。
+    python3 - "$HERE" "$VCODE" "$VER" <<'PYMANIFEST'
+import re, sys
+root, vcode, ver = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(root + '/app/src/main/AndroidManifest.xml').read()
+s = re.sub(r'(android:versionCode=")[^"]*"', r'\g<1>' + vcode + '"', s, count=1)
+s = re.sub(r'(android:versionName=")[^"]*"', r'\g<1>' + ver + '"', s, count=1)
+open(root + '/build/AndroidManifest.xml', 'w').write(s)
+PYMANIFEST
+
     echo "== 2/7 aapt2 link =="
     RES_JAR_REL=$(python3 -c "import os,sys;print(os.path.relpath(sys.argv[1], sys.argv[2]))" "${ANDROID_RES_JAR:-$ANDROID_JAR}" "$HERE")
     ( cd "$HERE" && run_tool "$AAPT2" link -o ./build/base.apk -I "$RES_JAR_REL" \
-        --manifest ./app/src/main/AndroidManifest.xml -R ./build/res.zip \
+        --manifest ./build/AndroidManifest.xml -R ./build/res.zip \
         --auto-add-overlay --java ./build/gen \
         --min-sdk-version 33 --target-sdk-version 36 \
         --version-code "$VCODE" --version-name "$VER" )

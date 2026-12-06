@@ -115,6 +115,27 @@ object Hooks {
         runCatching { FreeformExtra.installGeoPersist(m, cl) }
             .onFailure { Logx.e("几何持久化安装失败", it) }
 
+        // ★★★ 2026-12-06：**忽略应用的横竖屏声明（跟随系统旋转）**
+        //   从独立模块 com.abel.forcerotate（ForceRotate v1.4，同一作者）整段移植进来，
+        //   设置页「旋屏」区块多一个开关，不再单独装一个模块。
+        //
+        //   原理：Activity 朝哪边由 WMS 的 WindowContainer.mOverrideOrientation 决定，
+        //   把它（连同 ActivityRecord.info.screenOrientation）钉在 -1 = UNSPECIFIED，
+        //   应用清单里的 screenOrientation 与运行时 setRequestedOrientation 就都不作数，
+        //   旋转完全交给系统策略（自动旋转 / 旋转锁）。五处 hook 见 ForceOrient.java。
+        //
+        //   与 ForceRotate 的差别（都已写进那个类）：
+        //     · hook 常装、开关是热开关（关掉即放行，不用重启框架）；
+        //     · 关掉后把改写过的记录还原成应用自己的声明；
+        //     · 小窗（windowingMode=5）里的活动不碰 —— 本模块自己的「锁定小窗方向」和
+        //       按屏记忆的几何不能被这条全局开关顺手破坏；
+        //     · 默认排除桌面与系统界面（com.miui.home / com.android.systemui）。
+        //   ⚠️ 这是 system 作用域的 hook → 装上后要软重启才注入（SystemUI 那侧 killall 即可）。
+        //   顺带把「每次新活动创建 → 让 Cfg 刷一次配置」这条线交给它：system_server 侧的
+        //   配置读取没有 SystemUI 那么频繁，不主动刷就认不出用户刚打开的开关。
+        runCatching { ForceOrient.install(m, cl) { Cfg.reloadThrottled() } }
+            .onFailure { Logx.e("跟随系统旋转安装失败", it) }
+
         // 【已放弃】system_server 侧清零分屏应用 insets 的尝试：
         //   探针证明 WindowState 上没有任何返回 Insets 的方法，且 system_server 里
         //   InsetsState.calculateInsets 只有整屏调用 → 应用的 insets 是在**应用进程**里算的，

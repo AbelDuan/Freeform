@@ -63,6 +63,10 @@ object Cfg {
     @Volatile var forceRotate = Constants.DEF_FORCE_ROTATE
     /** 展开内屏时联动自动旋转（跟随 5 秒后重新锁定）。 */
     @Volatile var innerFollowRotation = Constants.DEF_INNER_FOLLOW_ROTATION
+    /** 忽略应用的横竖屏声明（所有应用跟随系统旋转）。 */
+    @Volatile var ignoreOrientation = Constants.DEF_IGNORE_ORIENTATION
+    /** 上一条的排除名单（逗号分隔，支持 `com.pkg.*`）。 */
+    @Volatile var ignoreOrientationExclude = Constants.DEF_IGNORE_ORIENTATION_EXCLUDE
     @Volatile private var assign: Map<String, Int> = emptyMap()
 
     /** 该应用的归属（0=不处理 1=隐藏 2=取色）。热路径只读 volatile。 */
@@ -246,6 +250,9 @@ object Cfg {
 
     private var lastReload = 0L
 
+    /** 「跟随系统旋转」两个键的观察者（每个进程只注册一次）。 */
+    @Volatile private var orientationObserver: android.database.ContentObserver? = null
+
     /** 配置是否已经成功读取过（SystemUI 启动早期可能还拿不到 Context）。 */
     @Volatile
     var loaded = false
@@ -313,9 +320,56 @@ object Cfg {
         innerFollowRotation = Store.getBool(
             cr, Constants.K_INNER_FOLLOW_ROTATION, Constants.DEF_INNER_FOLLOW_ROTATION
         )
+        // 忽略应用方向声明（移植自 com.abel.forcerotate）：开关与排除名单一起推进 Java 侧。
+        // 这是热开关 —— ForceOrient 的 hook 常装，每次进钩子只读一个 AtomicBoolean。
+        ignoreOrientation = Store.getBool(
+            cr, Constants.K_IGNORE_ORIENTATION, Constants.DEF_IGNORE_ORIENTATION
+        )
+        ignoreOrientationExclude = Store.getString(
+            cr, Constants.K_IGNORE_ORIENTATION_EXCLUDE, Constants.DEF_IGNORE_ORIENTATION_EXCLUDE
+        ) ?: Constants.DEF_IGNORE_ORIENTATION_EXCLUDE
+        ForceOrient.setExclude(ignoreOrientationExclude)
+        ForceOrient.setEnabled(ignoreOrientation)
         if (!forceRotate || !rotationHint) {
             OrientationForcer.release(if (forceRotate) "旋转提示已关闭" else "强制旋转开关已关闭")
         }
+        ensureIgnoreOrientationObserver(cr)
+    }
+
+    /**
+     * 只盯「忽略应用方向声明」这两个键的变更。
+     *
+     * 普通开关靠下一次小窗打开等热路径刷新配置就够了；但这条要立刻生效 ——
+     * 用户在设置页开了开关、回到桌面转一下手机就该看到效果，
+     * 不能等到下次开小窗才把新值读进 system_server。
+     * 只观察这两个键（不是整个 settings/system），不会被音量、亮度之类的高频写入拖累。
+     */
+    private fun ensureIgnoreOrientationObserver(cr: android.content.ContentResolver) {
+        if (orientationObserver != null) return
+        runCatching {
+            val o = object : android.database.ContentObserver(
+                android.os.Handler(android.os.Looper.getMainLooper())
+            ) {
+                override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
+                    val key = uri?.lastPathSegment ?: return
+                    if (key == Store.name(Constants.K_IGNORE_ORIENTATION) ||
+                        key == Store.name(Constants.K_IGNORE_ORIENTATION_EXCLUDE)
+                    ) {
+                        reloadAsync()
+                    }
+                }
+            }
+            cr.registerContentObserver(
+                android.provider.Settings.System.getUriFor(Store.name(Constants.K_IGNORE_ORIENTATION)),
+                false, o
+            )
+            cr.registerContentObserver(
+                android.provider.Settings.System.getUriFor(Store.name(Constants.K_IGNORE_ORIENTATION_EXCLUDE)),
+                false, o
+            )
+            orientationObserver = o
+            Logx.once("orientObserver", "已监听「跟随系统旋转」两个配置键")
+        }.onFailure { Logx.e("监听跟随系统旋转配置失败", it) }
     }
 
     /** 分屏四项的开关快照（只用于日志与变化判定）。 */

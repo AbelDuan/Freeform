@@ -2,7 +2,7 @@ package com.abel.os4freeformx
 
 /** 模块常量：包名、prefs 名、配置键、目标类名。 */
 object Constants {
-    const val VERSION = "0.9.5"
+    const val VERSION = "0.9.21"
     const val PREFS_CFG = "os4freeformx_cfg"
     const val PREFS_BOUNDS = "os4freeformx_bounds"
     const val AUTHORITY = "com.abel.os4freeformx.store"
@@ -120,6 +120,20 @@ object Constants {
      * 到点把当时的方向重新锁定。实现见 InnerRotationHost.java（自 OS4 Themer 原样移植）。
      */
     const val K_INNER_FOLLOW_ROTATION = "inner_follow_rotation"
+    /**
+     * 忽略应用的横竖屏声明：manifest 里写死的 `screenOrientation` 与运行时的
+     * `setRequestedOrientation` 全部不作数，所有活动交给系统旋转策略
+     * （自动旋转开着就跟传感器，旋转锁定了就跟随锁定）。
+     *
+     * 移植自独立模块 `com.abel.forcerotate`（ForceRotate v1.4），实现见 ForceOrient.java。
+     * 默认**开**（0.9.21 起，与其它旋屏项一致）：用户确认要把"所有应用跟随系统"作为默认行为。
+     */
+    const val K_IGNORE_ORIENTATION = "ignore_orientation"
+    /**
+     * 上面那条的排除名单：逗号分隔，支持 `com.foo.*` 前缀通配。
+     * 默认排掉桌面与系统界面（它们在横屏下有各自的布局策略，跟着转只会错位）。
+     */
+    const val K_IGNORE_ORIENTATION_EXCLUDE = "ignore_orientation_exclude"
     // ── 魔法窗口（magic-windows）：宽屏把应用收成固定比例 + 两侧模糊 ──
     /** 总开关 */
     const val K_MAGIC_WINDOW = "magic_window"
@@ -211,6 +225,13 @@ object Constants {
     const val DEF_ROTATION_HINT = true
     const val DEF_FORCE_ROTATE = true
     const val DEF_INNER_FOLLOW_ROTATION = true
+    /**
+     * 跟随系统旋转：默认**开**（0.9.21 起）。
+     * 这一条会全局改写所有应用的方向声明，所以设置页把它放在「旋屏」第一项、随时可关。
+     */
+    const val DEF_IGNORE_ORIENTATION = true
+    /** 默认排除：桌面（Rust 版 launcher）+ 系统界面。 */
+    const val DEF_IGNORE_ORIENTATION_EXCLUDE = "com.miui.home,com.android.systemui"
 
     /** 展开联动时跟随传感器的时长（毫秒）——与 OS4 Themer 的 INNER_FOLLOW_DURATION_MS 一致。 */
     const val INNER_FOLLOW_DURATION_MS = 5000L

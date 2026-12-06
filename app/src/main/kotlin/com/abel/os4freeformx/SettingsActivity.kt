@@ -221,6 +221,13 @@ class SettingsActivity : Activity() {
         ) { Cfg.foldSplitDepth = it }
 
         section("旋屏")
+        // 忽略应用方向声明（2026-12-06 从独立模块 com.abel.forcerotate 移植进「旋屏」区块）。
+        // 与下面两项的区别：那两项只在"转不动"时介入；这条是全局改写所有应用的方向声明。
+        // 默认开（0.9.21 起）；小窗（windowingMode=5）里的活动不参与，桌面与系统界面默认排除。
+        switchRow(
+            "跟随系统旋转（忽略应用的横竖屏声明：开自动旋转就跟传感器，锁定方向就跟随锁定）",
+            Constants.K_IGNORE_ORIENTATION, Cfg.ignoreOrientation
+        ) { Cfg.ignoreOrientation = it }
         switchRow("方向不一致时提示旋转", Constants.K_ROTATION_HINT, Cfg.rotationHint) {
             Cfg.rotationHint = it
             RotationHint.onPrefsChanged()

@@ -49,6 +49,9 @@ class StoreProvider : ContentProvider() {
                 putBoolean(Constants.K_ROTATION_HINT, c?.getBoolean(Constants.K_ROTATION_HINT, Constants.DEF_ROTATION_HINT) ?: Constants.DEF_ROTATION_HINT)
                 putBoolean(Constants.K_FORCE_ROTATE, c?.getBoolean(Constants.K_FORCE_ROTATE, Constants.DEF_FORCE_ROTATE) ?: Constants.DEF_FORCE_ROTATE)
                 putBoolean(Constants.K_INNER_FOLLOW_ROTATION, c?.getBoolean(Constants.K_INNER_FOLLOW_ROTATION, Constants.DEF_INNER_FOLLOW_ROTATION) ?: Constants.DEF_INNER_FOLLOW_ROTATION)
+                // 忽略应用方向声明（跟随系统旋转，2026-12-06 移植自 com.abel.forcerotate）
+                putBoolean(Constants.K_IGNORE_ORIENTATION, c?.getBoolean(Constants.K_IGNORE_ORIENTATION, Constants.DEF_IGNORE_ORIENTATION) ?: Constants.DEF_IGNORE_ORIENTATION)
+                putString(Constants.K_IGNORE_ORIENTATION_EXCLUDE, c?.getString(Constants.K_IGNORE_ORIENTATION_EXCLUDE, Constants.DEF_IGNORE_ORIENTATION_EXCLUDE) ?: Constants.DEF_IGNORE_ORIENTATION_EXCLUDE)
             }
             "put" -> {
                 val k = extras?.getString("k")

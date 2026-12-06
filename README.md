@@ -269,6 +269,44 @@ adb shell su -c 'killall com.android.systemui'
 - 用「状态栏高的 0.2」而不是 dp：这条链路上拿到的资源密度不一定是屏幕密度（实测算出来偏小 10px 左右）。
 - 真机验证（0.9.13，内屏 1672×2364）：`Miui Caption of Task=…` 窗口 `y=66..74`（中心 70）→ `y=94..102`（中心 97.5），与时钟墨迹中心 97.5 同一水平线。
 
+### 1.9 旋屏（设置页「旋屏」区块）
+
+| 开关 | 作用 | 实现 |
+| --- | --- | --- |
+| **跟随系统旋转**（v0.9.20 新增，v0.9.21 起默认开启） | **忽略所有应用的横竖屏声明**：清单里的 `screenOrientation` 与运行时 `setRequestedOrientation` 都不作数，活动跟随系统当前方向策略（自动旋转开着就跟传感器，旋转锁定了就跟随锁定） | `ForceOrient.java`（从独立模块 `com.abel.forcerotate` v1.4 移植） |
+| 方向不一致时提示旋转 | 锁着方向时手机被转到与画面不一致的方向 → 弹旋钮，点一下转过去 | `RotationHint.java` |
+| 点击旋钮强制旋转 | 应用自己锁死方向、旋钮点了没反应时，短暂打开 WMS 的 `fixed-to-user-rotation` 强行转（12 秒后交还） | `OrientationForcer.java` |
+| 展开时联动自动旋转 | 展开内屏的瞬间临时解除锁定跟随传感器 5 秒，到点重新锁定 | `InnerRotationHost.java` |
+
+**「跟随系统旋转」的要点**
+
+- 原理：Activity 朝哪边由 WMS 的 `WindowContainer.mOverrideOrientation` 决定，把它（连同
+  `ActivityRecord.info.screenOrientation`）钉在 `-1 = UNSPECIFIED`，方向就完全交回系统。
+  五处 hook：`ActivityRecord` 构造器 / `setOverrideOrientation` / `getOverrideOrientation` /
+  `setOrientation` / `ActivityRecord` 与 `ATMS` 的 `setRequestedOrientation`。
+- **默认开**（0.9.21 起，用户确认的默认行为）：它会在系统层面改写所有应用的方向声明，
+  设置页里随时可关；关掉后立刻恢复应用自己的声明。
+- **可逆**：改写前把应用声明的方向记下来（`WeakHashMap`），开关一关，下一次方向计算时还原，
+  不会出现"开关关了、已经开着的应用还在转"。
+- **小窗豁免**：`windowingMode == 5` 的活动不碰 —— 本模块的「锁定小窗方向」和按屏记忆的几何
+  不能被这条全局开关顺手破坏。
+- **默认排除**：`com.miui.home`（Rust 桌面）与 `com.android.systemui`；名单键
+  `ffx_ignore_orientation_exclude`（逗号分隔，支持 `com.foo.*` 前缀通配），可用
+  `settings put system ffx_ignore_orientation_exclude "…"` 调整。
+- 生效时机：对**之后打开的应用**立即生效；已经开着的那一个要等下一次方向计算
+  （转一下手机 / 重新打开）才跟随。设置页改完开关即写 `Settings.System`，system_server 侧
+  用 `ContentObserver` 盯这两个键，不用重启进程。
+- ⚠️ 这是 **system 作用域**的 hook → 装上后要**软重启**才注入（`killall com.android.systemui`
+  只覆盖 SystemUI 那半边）。
+
+**验收**
+
+```bash
+adb shell "settings get system ffx_ignore_orientation"          # 1=开
+adb logcat -s OS4FreeFromX | grep 跟随系统旋转                    # 已安装 N 个方向 hook（开关=…）
+# 打开一个清单里写死 portrait 的应用 → 手机横过来，画面跟着横（系统自动旋转开着时）
+```
+
 ## 2. 安装
 
 1. 安装 `dist/OS4FreeFromX-v0.7.9.apk`；
