@@ -108,6 +108,39 @@ object FoldSplitTrigger {
     private fun d1(): Float = Cfg.foldSplitDepth
 
     /**
+     * 这次角度凹陷到底算不算「用户真的折了一下」。
+     *
+     * <p>判据（两条通道，任一满足即算真折叠）：
+     * 1. **折得够深**：最低点 ≤ [REAL_FOLD_MIN_ANGLE]（155°）。
+     *    用户想分屏会真的把屏掰到半开附近（实测 146°）；
+     *    翻转/双手握持造成的形变只到 160° 上下 —— 见 [REAL_FOLD_MIN_ANGLE] 的日志证据。
+     * 2. **折得够久**：历时 ≥ [SLOW_FOLD_MS]（450ms）且深 ≥ D1 + 5°。
+     *    慢慢掰到 165° 左右再摊开的用户也要能用；翻转的凹陷 200~300ms 就弹回。
+     *
+     * <p>为什么不改 D1：D1 决定的是「什么时候开始算你在折」，
+     * 提高它会让正常轻折的**入口**变难（用户 2026-11-20 明确反对）。
+     * 这里挡的是**出口**：允许你折，但折得太浅太快就不认。
+     */
+    private fun foldIsReal(a0: Float, minFold: Float, entry: Float, tookMs: Long): Boolean {
+        // ① 折得非常深（半开位附近） ⇒ 一定是真折
+        if (minFold <= REAL_FOLD_MIN_ANGLE) return true
+        // ② 进入判定后还在继续下探 ⇒ 真折（翻转是一步到位、之后不下探）
+        if (entry - minFold >= CONTINUE_DEPTH) return true
+        // ③ 慢慢折的通道（用户掰得慢、或边走边停）
+        val depth = a0 - minFold
+        return tookMs >= SLOW_FOLD_MS && depth >= d1() + 10f
+    }
+
+    /** 记一条"本次凹陷不构成折叠"的作废日志（含三个关键量，便于下次调参）。 */
+    private fun rejectAsJitter(tag: String, a0: Float, minFold: Float, entry: Float, tookMs: Long) {
+        Logx.always(
+            "轻折加分屏: $tag 角度凹陷不构成折叠（最低 ${minFold.f1()}° / A0=${a0.f1()}°" +
+                " / 深 ${(a0 - minFold).f1()}° / 判定入口 ${entry.f1()}° / 历时 ${tookMs}ms）" +
+                " ⇒ 判为误触，作废（尾巴上面是翻转/握持造成，不是折叠）"
+        )
+    }
+
+    /**
      * 回弹：回到"基线 - D2"以内 ⇒ 认为折完松手了。
      *
      * <p>⚠️ 2026-11-20 用户要求「折叠后需要屏幕**完全展开**再触发分屏」：
@@ -220,6 +253,47 @@ object FoldSplitTrigger {
     /** 自基线下降超过这么多 ⇒ 记本次动作的"开局"（< D1，才能把"折下去"那段圈进窗口） */
     private const val START_DROP = 5f
 
+    /**
+     * 真折叠的最深要求：铰链角必须掉到这条线以下。
+     *
+     * <h2>为什么要这条（2026-12-11 真机）</h2>
+     * 用户双手握持内屏、**只是把手机翻转**（没有折）时，`hinge_angle` 会从 179° 掉到 161°
+     * 再回到 179°：
+     * ```
+     * 00:32:37.853 轻折加分屏: 进入折叠判定 angle=161.0 A0=179.0 差=18.0°
+     * 00:32:38.088 轻折加分屏: 前台任务 …            ← 235ms 后触发分屏
+     * ```
+     * 这与「真折一下再摊平」在角度曲线上**形状完全相同**，只靠 A0-角度 的落差
+     * 与 150ms 的最短历时区分不开（握持形变能稳定维持 200ms 以上）。
+     *
+     * 能分开的是**深度**：用户想分屏时会真的把屏幕掰到半开附近（实测最深 146°，深 33°），
+     * 而翻转/握持的凹陷只有 15~18°，最低点停在 160° 上下。
+     * 本机全展 179、半开 89~92、合上 2~3 —— 155° 落在两者之间，
+     * 既拦得住 161° 的假凹陷，也不会误伤"折到 146°"的正常使用。
+     */
+    private const val REAL_FOLD_MIN_ANGLE = 155f
+
+    /**
+     * 进入折叠判定之后，角度还必须**继续往下走**这么多度，才算真折了。
+     *
+     * <p>这是区分「翻转/握持形变」与「真折叠」的**主判据**（2026-12-11 真机）：
+     * - 翻转：`179 → 161` **一步到位**，进入判定时就已经是 161，之后不再下探 ⇒ 下探 = 0；
+     * - 真折叠：`178 → 174 → 170 → 169 → 166` 逐级下探 ⇒ 下探 2~12°。
+     *
+     * <p>实测两侧都贴着 D1 = 10° 走（翻转深 18°、真折叠深 12~13°），
+     * 绝对深度分不开，只有"是否还在继续折"能分开。
+     */
+    private const val CONTINUE_DEPTH = 1f
+
+    /**
+     * 「慢慢折」通道的最短历时。
+     *
+     * <p>用户可能只是**缓慢**地折到 160° 左右再摊开（不至于掰到半开）。
+     * 这种情况靠"深 20° 且历时 ≥450ms"放行 —— 翻转造成的凹陷是 200~300ms 就弹回，
+     * 达不到 450ms；而人手慢慢掰动一定超过 450ms。
+     */
+    private const val SLOW_FOLD_MS = 450L
+
     /** 展开基线 A0 的滑动窗口宽度（取窗口内**最大**角度当基线） */
     private const val A0_WINDOW_MS = 8_000L
 
@@ -250,6 +324,14 @@ object FoldSplitTrigger {
         val foldStartMs: Long = 0L,
         val dropStartMs: Long = -1L,
         val minDuringFold: Float = MIN_INIT,
+        /**
+         * 刚进入折叠判定那一刻的角度（≈ A0 - D1）。
+         *
+         * <p>与 [minDuringFold] 一起回答一个问题：**是真的一直在往下折，还是一次跳变？**
+         * 翻转造成的凹陷从 179 一步跳到 161 就停住，entryAngle 与最低点几乎相等；
+         * 真折叠会从 176 一路下探到 146 以下。
+         */
+        val entryAngle: Float = MIN_INIT,
         val window: List<Pair<Long, Float>> = emptyList(),
         val lastSample: Float = Float.NaN,
         /** 最近一次收到角度样本的时刻（uptimeMillis），用于推断"是否已停稳"。 */
@@ -423,6 +505,13 @@ object FoldSplitTrigger {
         win = win.dropWhile { nowMs - it.first > A0_WINDOW_MS }
         val a0 = win.maxOfOrNull { it.second } ?: angle
 
+        // ★ 2026-12-11：逐样本记"凹陷"过程（只在真掉下来时写，静止时零日志）。
+        //   排查"翻转手机误触发分屏"必须有这条 —— 要看的是最低点、维持多久、是不是一路下探。
+        //   例：翻转时 `179 → 161 → 179`（一帧到底）；真折叠则是 `176 → 170 → 160 → 150 …`。
+        if (a0 - angle > 1f) {
+            Logx.v("轻折加分屏: 样本 angle=${angle.f1()}° A0=${a0.f1()}° 差=${(a0 - angle).f1()}°")
+        }
+
         // ⓪.5 跟踪"本次往下折"的开局时刻（只记第一次；回到基线附近即复位）
         val dropStart = if (a0 - angle > START_DROP) {
             if (s0.dropStartMs < 0L) nowMs else s0.dropStartMs
@@ -457,6 +546,10 @@ object FoldSplitTrigger {
                 angle >= NEAR_OPEN_MIN && angle > s0.minDuringFold + d1() -> {
                     if (s0.fired) {
                         state = st2.copy(awaitingOpen = false, fired = false)
+                    } else if (!foldIsReal(a0, s0.minDuringFold, s0.entryAngle, nowMs - s0.foldStartMs)) {
+                        // 与 (c)/(d) 同一道闸：浅凹陷即便一路摊平也不触发
+                        rejectAsJitter("已基本摊平", a0, s0.minDuringFold, s0.entryAngle, nowMs - s0.foldStartMs)
+                        state = FoldState(lastEventMs = nowMs)
                     } else {
                         Logx.always("轻折加分屏: 已基本摊平 ${angle.f1()}°（≥${NEAR_OPEN_MIN.f1()}且持续张开）⇒ 触发")
                         lastTriggerMs = nowMs
@@ -525,6 +618,7 @@ object FoldSplitTrigger {
                     folding = true,
                     foldStartMs = if (s.dropStartMs >= 0L) s.dropStartMs else nowMs,
                     minDuringFold = angle,
+                    entryAngle = angle,
                     // ⚠️ 每次进入折叠都必须清掉「已触发」标记。
                     //    否则上一折留下的 fired=true 会把这一折挡掉 ——
                     //    实机日志正是这样：17:48:27.419 松手后走了快速通道，
@@ -572,11 +666,19 @@ object FoldSplitTrigger {
             //   优先按「完全展开」这条走，日志与语义才一致。
             angle >= FULL_OPEN_MIN -> {
                 state = s.copy(folding = false, suppressed = false, dropStartMs = -1L)
+                val tookMs = nowMs - s0.foldStartMs
                 if (s0.fired) {
                     Logx.v("轻折加分屏: 已完全展开 ${angle.f1()}°，本次已触发过 ⇒ 不重复")
+                } else if (!foldIsReal(a0, minFold, s0.entryAngle, tookMs)) {
+                    // ★ 2026-12-11：翻转手机时 hinge 也会掉 15~18° 再弹回，
+                    //   在"完全展开"这一刻与真折叠长得一模一样 ⇒ 必须在这里挡掉。
+                    rejectAsJitter("完全展开", a0, minFold, s0.entryAngle, tookMs)
+                    // 清空基线窗口（A0 以当前角度重建）⇒ 同一个凹陷不会被反复判入，
+                    // 也不用 suppressed 闩住（否则下一次真折叠可能被吞掉第一帧）。
+                    state = FoldState(lastEventMs = nowMs)
                 } else {
                     lastTriggerMs = nowMs
-                    Logx.always("轻折加分屏: 完全展开 ${angle.f1()}°（≥${FULL_OPEN_MIN.f1()}），历时 ${nowMs - s0.foldStartMs}ms 最低 ${minFold.f1()}° ⇒ 触发")
+                    Logx.always("轻折加分屏: 完全展开 ${angle.f1()}°（≥${FULL_OPEN_MIN.f1()}），历时 ${tookMs}ms 最低 ${minFold.f1()}° ⇒ 触发")
                     state = state.copy(fired = true)
                     fire()
                 }
@@ -603,6 +705,11 @@ object FoldSplitTrigger {
                     Logx.always("轻折加分屏: 折叠太快 ${tookMs}ms < ${MIN_FOLD_DURATION_MS}ms ⇒ 判为误触，作废" +
                             "（最低 ${minFold.f1()}° / A0=${a0.f1()}° / 深 ${(a0 - minFold).f1()}°）")
                     state = s.copy(folding = false, awaitingOpen = false, fired = false, suppressed = true)
+                } else if (!foldIsReal(a0, minFold, s0.entryAngle, tookMs)) {
+                    // ★ 2026-12-11：翻转/握持造成的浅凹陷（深 15~18°、200~300ms）在这里挡掉，
+                    //   不等"完全展开"再判 —— 早一点作废，就不会有"掰平那一下突然分屏"。
+                    rejectAsJitter("已松手", a0, minFold, s0.entryAngle, tookMs)
+                    state = FoldState(lastEventMs = nowMs)
                 } else {
                     Logx.always("轻折加分屏: 已松手（自谷底回升 ${(angle - minFold).f1()}°，历时 ${tookMs}ms）⇒ 等待完全展开")
                     // ⚠️ 不能直接 folding=false 退回"未进入"分支，否则后续摊平无人检查。

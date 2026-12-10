@@ -2,7 +2,7 @@ package com.abel.os4freeformx
 
 /** 模块常量：包名、prefs 名、配置键、目标类名。 */
 object Constants {
-    const val VERSION = "0.9.22"
+    const val VERSION = "0.9.24"
     const val PREFS_CFG = "os4freeformx_cfg"
     const val PREFS_BOUNDS = "os4freeformx_bounds"
     const val AUTHORITY = "com.abel.os4freeformx.store"
@@ -208,7 +208,7 @@ object Constants {
      * <p>防误触**改由时间维度**承担（见 `FoldSplitTrigger.MIN_FOLD_DURATION_MS`）：
      * 深度决定"好不好折"，时间决定"是不是手滑"，两者分工不重叠。
      */
-    const val DEF_FOLD_SPLIT_DEPTH = 15
+    const val DEF_FOLD_SPLIT_DEPTH = 10
     const val DEF_GESTURE_HANDLE = true
     const val DEF_GESTURE_HANDLE_FOLLOW = true
     const val DEF_GESTURE_HANDLE_TOUCH = true
