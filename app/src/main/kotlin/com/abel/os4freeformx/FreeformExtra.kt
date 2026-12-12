@@ -182,7 +182,10 @@ object FreeformExtra {
     fun saveFreeformGeometry(ctrl: Any, why: String) {
         runCatching {
             Cfg.reloadThrottled()
-            if (!Cfg.rememberBounds) return
+            // ★ 2026-12-11：这一条**不再受「分应用记忆窗口尺寸」开关控制**（那个功能已删除）。
+            //   它做的不是"记住用户尺寸"，而是把当前真实几何喂给 **MIUI 自己的**
+            //   `Task.infiniteResizeFinish` —— 不喂，MIUI 的 `getFreeformLastPosition`
+            //   就查不到值，横屏小窗/旋转都会回退成竖屏（NOTES 有真机取证）。
             // ★ 先把两个对象的**真实字段名**打出来（一次性），彻底告别"靠猜字段名"。
             Logx.once(
                 "geo-fields-dump",
@@ -475,7 +478,8 @@ object FreeformExtra {
                         val res = chain.proceed()
                         runCatching {
                             Cfg.reloadThrottled()
-                            if (!Cfg.rememberBounds) return@runCatching
+                            // ★ 2026-12-11：同 [saveFreeformGeometry] —— 喂 MIUI 自己的几何存储，
+                            //   与已删除的"分应用记忆"无关，固定执行。
                             // 取 Task
                             val task: Any? = if (taskArgIdx >= 0) {
                                 chain.getArg(taskArgIdx)
@@ -539,68 +543,12 @@ object FreeformExtra {
      *   无记忆的应用完全不受影响。
      */
     fun installLockFreeformOrientation(m: MainHook, cl: ClassLoader): Int {
-        val cn = "com.android.server.wm.MiuiFreeFormManagerService"
-        val c = runCatching { Class.forName(cn, false, cl) }.getOrNull() ?: run {
-            Logx.always("锁定方向: 找不到 $cn")
-            return 0
-        }
-        var n = 0
-        c.declaredMethods
-            .filter {
-                it.name == "setRequestedOrientation" &&
-                    it.parameterTypes.size == 2 &&
-                    it.parameterTypes[0] == Integer.TYPE
-            }
-            .forEach { mm ->
-                if (m.hookExecutable(mm, XposedInterface.Hooker { chain ->
-                        runCatching {
-                            Cfg.reloadThrottled()
-                            val ctx = AppCtx.get() ?: return@Hooker chain.proceed()
-                            val want = chain.getArg(0) as? Int ?: return@Hooker chain.proceed()
-                            val task = chain.getArg(1) ?: return@Hooker chain.proceed()
-                            // 取包名
-                            val pkg = runCatching {
-                                task.javaClass.getMethod("getRootTaskId")
-                            }.getOrNull()?.let { _ ->
-                                runCatching {
-                                    val f = task.javaClass.getDeclaredField("realActivity")
-                                    f.isAccessible = true
-                                    (f.get(task) as? android.content.ComponentName)?.packageName
-                                }.getOrNull()
-                            } ?: runCatching {
-                                task.javaClass.getMethod("getBaseIntent").invoke(task)
-                                    .let { it as? android.content.Intent }?.component?.packageName
-                            }.getOrNull() ?: return@Hooker chain.proceed()
-                            val memo = Bounds.getOrientation(ctx, pkg, Bounds.screenKey(ctx))
-                                ?: Bounds.getOrientation(ctx, pkg, "1672x2364")
-                                ?: return@Hooker chain.proceed()
-                            // ROM 的判定：true=横屏
-                            val asked = runCatching {
-                                val u = Class.forName("android.util.MiuiMultiWindowUtils", false, cl)
-                                u.getMethod("isOrientationLandscape", Integer.TYPE)
-                                    .invoke(null, want) as? Boolean
-                            }.getOrNull() ?: return@Hooker chain.proceed()
-                            if (memo != asked) {
-                                // 用户在小窗里显式选的横屏 >> 应用内跳转请求的竖屏 ⇒ 纠正
-                                val fix = if (memo) LANDSCAPE_ORIENTATION else PORTRAIT_ORIENTATION
-                                Logx.once(
-                                    "lock-orient-$pkg",
-                                    "锁定方向: $pkg 应用内请求=${if (asked) "横" else "竖"}(=$want)" +
-                                        " 但记忆=${if (memo) "横" else "竖"} ⇒ 改为 $fix 放行"
-                                )
-                                val args = chain.args.toMutableList()
-                                args[0] = fix
-                                return@Hooker chain.proceed(args.toTypedArray())
-                            }
-                        }
-                        chain.proceed()
-                    })) {
-                    n++
-                    Logx.always("锁定方向: 已挂 $cn#setRequestedOrientation(int,Task)")
-                }
-            }
-        Logx.always("锁定方向: 共挂 $n 个钩子")
-        return n
+        // ★ 2026-12-11：这个 hook 的判据是「模块**记住**了用户在小窗里选的横屏」，
+        //   记忆功能已删除 ⇒ 判据不存在，整条链路不再安装。
+        //   小窗内的横竖屏完全交回 MIUI（用户仍可用三点菜单的"横竖屏"按钮，
+        //   那条走的是 MIUI 原生旋转接口 FreeformExtra.rotateFreeformNatively）。
+        Logx.always("锁定方向: 记忆功能已删除 ⇒ 不再安装按记忆纠正方向的 hook")
+        return 0
     }
 
     /**
@@ -633,8 +581,9 @@ object FreeformExtra {
                             val orig = chain.proceed()
                             runCatching {
                                 val ctx = AppCtx.get() ?: return@Hooker orig
-                                // 凡是记忆为"横屏"的应用，都加入忽略名单 ⇒ 小窗内跳转不会把方向改回竖屏
-                                val extra = Bounds.allLandscapePackages(ctx)
+                                // ★ 2026-12-11：记忆已删除 ⇒ 不再有"记忆里的横屏应用"可并入，
+                                //   名单保持 ROM 自己的内容（这个 hook 只观察、不改写）。
+                                val extra: List<String> = emptyList()
                                 if (extra.isEmpty()) return@Hooker orig
                                 @Suppress("UNCHECKED_CAST")
                                 val list = (orig as? MutableList<String>)?.toMutableList()
@@ -761,8 +710,8 @@ object FreeformExtra {
                         runCatching {
                             Cfg.reloadThrottled()
                             val ctx = AppCtx.get() ?: return@Hooker orig
-                            // 本模块记忆里"横屏"的应用，全部并入 ROM 的强制横屏名单
-                            val extra = Bounds.allLandscapePackages(ctx)
+                            // ★ 2026-12-11：记忆已删除 ⇒ 强制横屏名单不再由模块并入任何应用。
+                            val extra: List<String> = emptyList()
                             if (extra.isEmpty()) return@Hooker orig
                             @Suppress("UNCHECKED_CAST")
                             val list = (orig as? MutableList<String>)?.toMutableList()

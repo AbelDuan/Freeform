@@ -12,9 +12,11 @@ object Cfg {
     @Volatile private var mod: XposedModule? = null
 
     @Volatile var log = Constants.DEF_ENABLE_LOG
-    @Volatile var immersive = Constants.DEF_IMMERSIVE
-    @Volatile var rememberBounds = Constants.DEF_REMEMBER_BOUNDS
-    @Volatile var rememberFold = Constants.DEF_REMEMBER_FOLD
+    /** 隐藏小窗手势栏（原「沉浸式小窗底栏」并入小白条模块，2026-12-11）。 */
+    @Volatile var hideMiniHandle = Constants.DEF_HIDE_MINI_HANDLE
+    // ★ 2026-12-11 用户要求：**记忆尺寸 / 记忆位置 / 折叠屏内外屏分别记忆** 三项功能已整体删除，
+    //   设置开关、「已记忆的应用尺寸」面板、落盘/恢复/对账链路与 Bounds 存储一起移除。
+    //   现在跨进程只保留"比例菜单的一次性目标投递"（见 RatioHandoff.kt）。
     @Volatile var ratioMenu = Constants.DEF_RATIO_MENU
     // ── 分屏四项（移植自 HyperRefine）──
     @Volatile var splitUnlockDir = Constants.DEF_SPLIT_UNLOCK_DIR
@@ -192,9 +194,7 @@ object Cfg {
         runCatching { migrateLegacyOnce(cr) }
         runCatching {
             log = Store.getBool(cr, Constants.K_ENABLE_LOG, Constants.DEF_ENABLE_LOG)
-            immersive = Store.getBool(cr, Constants.K_IMMERSIVE, Constants.DEF_IMMERSIVE)
-            rememberBounds = Store.getBool(cr, Constants.K_REMEMBER_BOUNDS, Constants.DEF_REMEMBER_BOUNDS)
-            rememberFold = Store.getBool(cr, Constants.K_REMEMBER_FOLD, Constants.DEF_REMEMBER_FOLD)
+            hideMiniHandle = Store.getBool(cr, Constants.K_HIDE_MINI_HANDLE, Constants.DEF_HIDE_MINI_HANDLE)
             ratioMenu = Store.getBool(cr, Constants.K_RATIO_MENU, Constants.DEF_RATIO_MENU)
             splitUnlockDir = Store.getBool(cr, Constants.K_SPLIT_UNLOCK_DIR, Constants.DEF_SPLIT_UNLOCK_DIR)
             multiSplitFree = Store.getBool(cr, Constants.K_MULTI_SPLIT_FREE, Constants.DEF_MULTI_SPLIT_FREE)
@@ -226,7 +226,6 @@ object Cfg {
             parseAssign(Store.getString(cr, Constants.K_NBI_ASSIGN, Constants.DEF_NBI_ASSIGN) ?: Constants.DEF_NBI_ASSIGN)
             magicWindow = Store.getBool(cr, Constants.K_MAGIC_WINDOW, Constants.DEF_MAGIC_WINDOW)
             parseMagic(Store.getString(cr, Constants.K_MAGIC_RATIO_MAP, Constants.DEF_MAGIC_RATIO_MAP) ?: Constants.DEF_MAGIC_RATIO_MAP)
-            Logx.verbose = log
             loaded = true
         }.onFailure { Logx.e("reload 失败", it) }
     }
@@ -249,9 +248,6 @@ object Cfg {
     }
 
     private var lastReload = 0L
-
-    /** 「跟随系统旋转」两个键的观察者（每个进程只注册一次）。 */
-    @Volatile private var orientationObserver: android.database.ContentObserver? = null
 
     /** 配置是否已经成功读取过（SystemUI 启动早期可能还拿不到 Context）。 */
     @Volatile
@@ -333,43 +329,10 @@ object Cfg {
         if (!forceRotate || !rotationHint) {
             OrientationForcer.release(if (forceRotate) "旋转提示已关闭" else "强制旋转开关已关闭")
         }
-        ensureIgnoreOrientationObserver(cr)
-    }
-
-    /**
-     * 只盯「忽略应用方向声明」这两个键的变更。
-     *
-     * 普通开关靠下一次小窗打开等热路径刷新配置就够了；但这条要立刻生效 ——
-     * 用户在设置页开了开关、回到桌面转一下手机就该看到效果，
-     * 不能等到下次开小窗才把新值读进 system_server。
-     * 只观察这两个键（不是整个 settings/system），不会被音量、亮度之类的高频写入拖累。
-     */
-    private fun ensureIgnoreOrientationObserver(cr: android.content.ContentResolver) {
-        if (orientationObserver != null) return
-        runCatching {
-            val o = object : android.database.ContentObserver(
-                android.os.Handler(android.os.Looper.getMainLooper())
-            ) {
-                override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
-                    val key = uri?.lastPathSegment ?: return
-                    if (key == Store.name(Constants.K_IGNORE_ORIENTATION) ||
-                        key == Store.name(Constants.K_IGNORE_ORIENTATION_EXCLUDE)
-                    ) {
-                        reloadAsync()
-                    }
-                }
-            }
-            cr.registerContentObserver(
-                android.provider.Settings.System.getUriFor(Store.name(Constants.K_IGNORE_ORIENTATION)),
-                false, o
-            )
-            cr.registerContentObserver(
-                android.provider.Settings.System.getUriFor(Store.name(Constants.K_IGNORE_ORIENTATION_EXCLUDE)),
-                false, o
-            )
-            orientationObserver = o
-            Logx.once("orientObserver", "已监听「跟随系统旋转」两个配置键")
-        }.onFailure { Logx.e("监听跟随系统旋转配置失败", it) }
+        // ⛔ 2026-12-11 用户要求：**整个模块不注册任何 ContentObserver**（不要常驻监听/后台留存/轮询）。
+        //   原来这里为「轻折灵敏度拖动即生效」「跟随系统旋转立刻生效」各挂了一个观察者，已全部撤掉，
+        //   改为"用之前现读"：轻折在**每一次开始折的那一下**同步重读一次配置（见 FoldSplitTrigger
+        //   的 dropStart 分支），旋转那两项在下一次 hook 事件（窗口/布局变化）时随 reload 生效。
     }
 
     /** 分屏四项的开关快照（只用于日志与变化判定）。 */

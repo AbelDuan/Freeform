@@ -110,7 +110,8 @@ object FoldSplitTrigger {
     /**
      * 这次角度凹陷到底算不算「用户真的折了一下」。
      *
-     * <p>判据（两条通道，任一满足即算真折叠）：
+     * <p>判据（先过整机姿态闸，再看三条形状通道，任一满足即算真折叠）：
+     * 0. **机身没被整体转动**（< [BODY_ROTATE_LIMIT_DEG]）—— 翻转手机在这里就被挡掉。
      * 1. **折得够深**：最低点 ≤ [REAL_FOLD_MIN_ANGLE]（155°）。
      *    用户想分屏会真的把屏掰到半开附近（实测 146°）；
      *    翻转/双手握持造成的形变只到 160° 上下 —— 见 [REAL_FOLD_MIN_ANGLE] 的日志证据。
@@ -122,6 +123,10 @@ object FoldSplitTrigger {
      * 这里挡的是**出口**：允许你折，但折得太浅太快就不认。
      */
     private fun foldIsReal(a0: Float, minFold: Float, entry: Float, tookMs: Long): Boolean {
+        // ⓪ 整机姿态闸：机身在这段窗口里被整体转过去了 ⇒ 是"翻转手机"，不是"折手机"。
+        //   这一条必须排在最前 —— 形状/深度/历时三条通道，翻转全都能满足，
+        //   只有"机身有没有整体转动"能分开。原理见 [BODY_ROTATE_LIMIT_DEG]。
+        if (bodyRotatedMax >= BODY_ROTATE_LIMIT_DEG) return false
         // ① 折得非常深（半开位附近） ⇒ 一定是真折
         if (minFold <= REAL_FOLD_MIN_ANGLE) return true
         // ② 进入判定后还在继续下探 ⇒ 真折（翻转是一步到位、之后不下探）
@@ -133,10 +138,12 @@ object FoldSplitTrigger {
 
     /** 记一条"本次凹陷不构成折叠"的作废日志（含三个关键量，便于下次调参）。 */
     private fun rejectAsJitter(tag: String, a0: Float, minFold: Float, entry: Float, tookMs: Long) {
+        val why = if (bodyRotatedMax >= BODY_ROTATE_LIMIT_DEG) "机身整体转动 ${bodyRotatedMax.f1()}°"
+        else "角度凹陷不够像折叠"
         Logx.always(
-            "轻折加分屏: $tag 角度凹陷不构成折叠（最低 ${minFold.f1()}° / A0=${a0.f1()}°" +
-                " / 深 ${(a0 - minFold).f1()}° / 判定入口 ${entry.f1()}° / 历时 ${tookMs}ms）" +
-                " ⇒ 判为误触，作废（尾巴上面是翻转/握持造成，不是折叠）"
+            "轻折加分屏: $tag 本次不构成折叠（最低 ${minFold.f1()}° / A0=${a0.f1()}°" +
+                " / 深 ${(a0 - minFold).f1()}° / 判定入口 ${entry.f1()}° / 历时 ${tookMs}ms" +
+                " / 机身转动 ${bodyRotatedMax.f1()}°）⇒ $why，作废"
         )
     }
 
@@ -294,6 +301,37 @@ object FoldSplitTrigger {
      */
     private const val SLOW_FOLD_MS = 450L
 
+    /**
+     * 整机姿态闸：**机身整体**转动超过这么多度 ⇒ 这次凹陷不是「折手机」，是「转手机」。
+     *
+     * <h2>为什么必须加这一条（2026-12-11 第二次真机复现）</h2>
+     * 上一版（0.9.24）以为「翻转是一步到位、之后不再下探」，实测**推翻**：
+     * ```
+     * 14:22:01.4  179 → 176 → 174 → 172 → 169 → 167      ← 逐级下探，进判定
+     * 14:22:01.7  进入折叠判定 167（差 12）
+     * 14:22:01.8  165 → 164（最低，深 15）→ 回升 174       ← 已松手（回升 10°，398ms）
+     * 14:22:02.3  又折下去 172 → … → 157（深 22）
+     * 14:22:02.5  175 ⇒ 已基本摊平 ⇒ 触发分屏
+     * ```
+     * 用户只是**把手机翻过来**（没有折）。这与文档里"真折叠"的曲线形状、深度、历时
+     * **完全同形**（真折 12~13°、翻转 12~22°），所以 ①②③ 三条通道全部会被满足 ——
+     * **光看铰链角，翻转和折叠不可区分**。
+     *
+     * <h2>为什么看整机姿态就能分开</h2>
+     * `hinge_angle` 是两块屏**相对**角度的融合值，它对"整机在空间里转了多少"没有任何区分力；
+     * 而 `TYPE_GAME_ROTATION_VECTOR` 给的是**机身本体**的姿态：
+     * - 真折叠：只有被掰动的那半块屏相对转动，机身（IMU 所在的那半）最多跟着转一个折叠角（12~13°）；
+     * - 翻转手机：整个机身（连 IMU）被转过去 90°~180°。
+     *
+     * 判据取「窗口内**最大**偏离」，不是"判定那一刻的偏离" ——
+     * 翻过去又翻回来时瞬时姿态会回到原处，但过程中的最大偏离一定很大。
+     *
+     * <p>阈值 30°：真折实测 ≤13°，留一倍余量；翻转实测 ≥90°。
+     * 30° 也容忍"折的时候手腕顺手带了一点"。若日后日志证明真折被误挡，
+     * 调这里的数值即可（每次判定都会把实测值打进日志）。
+     */
+    private const val BODY_ROTATE_LIMIT_DEG = 30f
+
     /** 展开基线 A0 的滑动窗口宽度（取窗口内**最大**角度当基线） */
     private const val A0_WINDOW_MS = 8_000L
 
@@ -312,6 +350,15 @@ object FoldSplitTrigger {
     @Volatile private var controller: Any? = null
     @Volatile private var msplitOrganizer: Any? = null
     @Volatile private var sensorReady = false
+
+    /** 整机姿态（游戏旋转矢量 quaternion [x,y,z,w]）；null = 本机没有该传感器。 */
+    @Volatile private var bodyAttitude: FloatArray? = null
+
+    /** 本轮窗口的机身姿态基线（取"进判定前 800ms"那一帧，见 [baseAttitudeForWindow]）。 */
+    @Volatile private var bodyAttitudeBase: FloatArray? = null
+
+    /** 本轮折叠窗口内，机身相对基线转过的**最大**角度（度）。 */
+    @Volatile private var bodyRotatedMax = 0f
 
     /** 上一次投递还没飞完 ⇒ 丢掉这一折（不是闩锁，丢掉后的下一折照样能用）。 */
     @Volatile private var appending = false
@@ -468,8 +515,83 @@ object FoldSplitTrigger {
             sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME, Handler(thread.looper))
         }.getOrDefault(false)
         Logx.always("轻折加分屏: 折角传感器=${sensor.name}(type=${sensor.type}) ${if (ok) "已注册" else "注册被拒"}")
+        // 整机姿态也挂在**同一个** HandlerThread：两条回调同线程，判定里读姿态不需要同步。
+        installBodyAttitude(sm, thread)
         return ok
     }
+
+    /**
+     * 注册整机姿态（游戏旋转矢量）。
+     *
+     * 用它区分「折手机」与「翻转手机」——详见 [BODY_ROTATE_LIMIT_DEG]。
+     * 传感器拿不到就只在启动日志里说一句，判定里 [bodyAttitudeBase] 为 null ⇒
+     * 姿态闸自动不参与（不影响原来的三条通道）。
+     */
+    private fun installBodyAttitude(sm: SensorManager, thread: HandlerThread) {
+        val s = runCatching { sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) }.getOrNull()
+            ?: runCatching { sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) }.getOrNull()
+        if (s == null) {
+            Logx.always("轻折加分屏: 本机没有旋转矢量传感器 ⇒ 姿态闸不可用（只按铰链角判定）")
+            return
+        }
+        val ok = runCatching {
+            sm.registerListener(bodyListener, s, SensorManager.SENSOR_DELAY_GAME, Handler(thread.looper))
+        }.getOrDefault(false)
+        Logx.always("轻折加分屏: 整机姿态传感器=${s.name}(type=${s.type}) ${if (ok) "已注册" else "注册被拒"}")
+    }
+
+    private val bodyListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            if (e.values.size < 4) return
+            // 值顺序 (x, y, z, w)；拷贝一份，别拿系统复用的数组当快照
+            val q = floatArrayOf(e.values[0], e.values[1], e.values[2], e.values[3])
+            bodyAttitude = q
+            synchronized(bodyHistory) {
+                bodyHistory.addLast(SystemClock.elapsedRealtime() to q)
+                val cut = SystemClock.elapsedRealtime() - BODY_HISTORY_MS
+                while (bodyHistory.size > 2 && bodyHistory.first().first < cut) bodyHistory.removeFirst()
+            }
+        }
+
+        override fun onAccuracyChanged(s: Sensor?, accuracy: Int) = Unit
+    }
+
+    /**
+     * 近 [BODY_HISTORY_MS] 的机身姿态历史。
+     *
+     * <p>为什么需要它：基线不能取"进判定那一刻"。翻转手机时，**姿态的转动往往先于
+     * 铰链角的凹陷**完成（人把手机转过去、手一带，铰链读数才开始掉）——
+     * 若基线取在转动结束之后，后面的 `bodyRotatedMax` 就恒为 0，姿态闸等于没有。
+     * 所以基线取"进判定前 [BODY_BASE_LOOKBACK_MS]"那一帧，把刚发生过的转动也算进来。
+     */
+    private val bodyHistory = ArrayDeque<Pair<Long, FloatArray>>()
+    private const val BODY_HISTORY_MS = 2_000L
+    private const val BODY_BASE_LOOKBACK_MS = 800L
+
+    /** 取"进判定前 [BODY_BASE_LOOKBACK_MS]"那一帧姿态作基线；历史不够就取最老一帧。 */
+    private fun baseAttitudeForWindow(nowMs: Long): FloatArray? {
+        synchronized(bodyHistory) {
+            if (bodyHistory.isEmpty()) return bodyAttitude
+            val want = nowMs - BODY_BASE_LOOKBACK_MS
+            for ((ts, q) in bodyHistory) if (ts >= want) return q
+            return bodyHistory.first().second
+        }
+    }
+
+    /**
+     * 当前机身姿态相对本轮基线转过的角度（度）。
+     *
+     * 四元数的点积即两姿态夹角的半角余弦：`w = q1·q2`，`θ = 2·acos(|w|)`。
+     * 缺传感器/缺基线时返回 0（姿态闸不参与）。
+     */
+    private fun bodyRotatedSinceBase(): Float {
+        val cur = bodyAttitude ?: return 0f
+        val base = bodyAttitudeBase ?: return 0f
+        val dot = cur[0] * base[0] + cur[1] * base[1] + cur[2] * base[2] + cur[3] * base[3]
+        val half = kotlin.math.acos(minOf(1f, kotlin.math.abs(dot)))
+        return Math.toDegrees(2.0 * half).toFloat()
+    }
+
 
     @SuppressLint("NewApi")
     private fun hingeSensor(sm: SensorManager): Sensor? =
@@ -505,6 +627,13 @@ object FoldSplitTrigger {
         win = win.dropWhile { nowMs - it.first > A0_WINDOW_MS }
         val a0 = win.maxOfOrNull { it.second } ?: angle
 
+        // ★ 2026-12-11 追加：本轮折叠窗口里，机身被整体转过的最大角度。
+        //   只在本轮确实处在"折了/等摊平"时累计；退出窗口后不再增长。
+        if (s0.folding || s0.awaitingOpen) {
+            val rot = bodyRotatedSinceBase()
+            if (rot > bodyRotatedMax) bodyRotatedMax = rot
+        }
+
         // ★ 2026-12-11：逐样本记"凹陷"过程（只在真掉下来时写，静止时零日志）。
         //   排查"翻转手机误触发分屏"必须有这条 —— 要看的是最低点、维持多久、是不是一路下探。
         //   例：翻转时 `179 → 161 → 179`（一帧到底）；真折叠则是 `176 → 170 → 160 → 150 …`。
@@ -516,6 +645,14 @@ object FoldSplitTrigger {
         val dropStart = if (a0 - angle > START_DROP) {
             if (s0.dropStartMs < 0L) nowMs else s0.dropStartMs
         } else if (s0.dropStartMs >= 0L) -1L else s0.dropStartMs
+
+        // ★ 2026-12-11：**开始折的这一下**同步重读一次配置。
+        //   这是撤掉 ContentObserver 之后的替代方案（用户要求：不常驻监听、不轮询）：
+        //   灵敏度/方向/模式在"折"这个动作发生时现读，所以仍然"改完下一折就按新值走"；
+        //   一折只付一次 IPC（十几次 Settings 读，毫秒级），逐样本路径上**零 IPC**。
+        if (s0.dropStartMs < 0L && dropStart >= 0L) {
+            Cfg.refreshSync()
+        }
 
         // ⓪.6 只要确认掉进"合上"区间，旧的展开基线**一律作废**（与状态机走到哪无关）
         var s = s0.copy(window = win, lastSample = last, dropStartMs = dropStart,
@@ -551,7 +688,7 @@ object FoldSplitTrigger {
                         rejectAsJitter("已基本摊平", a0, s0.minDuringFold, s0.entryAngle, nowMs - s0.foldStartMs)
                         state = FoldState(lastEventMs = nowMs)
                     } else {
-                        Logx.always("轻折加分屏: 已基本摊平 ${angle.f1()}°（≥${NEAR_OPEN_MIN.f1()}且持续张开）⇒ 触发")
+                        Logx.always("轻折加分屏: 已基本摊平 ${angle.f1()}°（≥${NEAR_OPEN_MIN.f1()}且持续张开）/ 机身转动 ${bodyRotatedMax.f1()}° ⇒ 触发")
                         lastTriggerMs = nowMs
                         state = st2.copy(awaitingOpen = false, fired = true)
                         fire()
@@ -614,6 +751,13 @@ object FoldSplitTrigger {
                 return
             }
             if (a0 > OPEN_MIN && a0 - angle > d1()) {
+                // ★ 2026-12-11：姿态基线取"进判定前 800ms"那一帧 —— 翻转的转动常发生在
+                //   铰链角凹陷之前，取当前帧会把已经发生的转动漏掉（见 baseAttitudeForWindow）。
+                bodyAttitudeBase = baseAttitudeForWindow(nowMs)
+                bodyRotatedMax = 0f
+                // 一折只读一次「记录详细日志」：让这一折的逐样本日志按最新设置走，
+                // 又不给热路径（每 20ms 一个样本）加 IPC。
+                Logx.refreshNow()
                 state = s.copy(
                     folding = true,
                     foldStartMs = if (s.dropStartMs >= 0L) s.dropStartMs else nowMs,
@@ -678,7 +822,7 @@ object FoldSplitTrigger {
                     state = FoldState(lastEventMs = nowMs)
                 } else {
                     lastTriggerMs = nowMs
-                    Logx.always("轻折加分屏: 完全展开 ${angle.f1()}°（≥${FULL_OPEN_MIN.f1()}），历时 ${tookMs}ms 最低 ${minFold.f1()}° ⇒ 触发")
+                    Logx.always("轻折加分屏: 完全展开 ${angle.f1()}°（≥${FULL_OPEN_MIN.f1()}），历时 ${tookMs}ms 最低 ${minFold.f1()}° / 机身转动 ${bodyRotatedMax.f1()}° ⇒ 触发")
                     state = state.copy(fired = true)
                     fire()
                 }

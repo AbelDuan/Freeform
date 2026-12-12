@@ -167,7 +167,8 @@ echo "== 3a/7 引导编译（打破 Java ↔ Kotlin 双向依赖）=="
 # Java 里大量调用 Kotlin 的 LogUtil / AppCtx，而 kotlinc 又需要 Java 的 class 作 classpath。
 # 解法：先用 kotlinc 只编这几个「叶子」Kotlin 文件，javac 才能解析到它们。
 BOOT_KT=""
-for f in LogUtil.kt Logx.kt Constants.kt AppCtx.kt; do
+# Store.kt 也是叶子（只依赖 android.provider.Settings），Logx 要读系统设置，必须一起进引导
+for f in LogUtil.kt Logx.kt Store.kt Constants.kt AppCtx.kt; do
     if [ -f "$SRC/kotlin/com/abel/os4freeformx/$f" ]; then
         BOOT_KT="$BOOT_KT $SRC/kotlin/com/abel/os4freeformx/$f"
     fi

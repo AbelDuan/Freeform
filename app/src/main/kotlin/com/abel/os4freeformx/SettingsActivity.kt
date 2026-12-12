@@ -180,13 +180,11 @@ class SettingsActivity : Activity() {
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(body)
 
-        section("沉浸式小窗底栏（三点 + 手势条一起隐藏，功能保留）")
-        // 三点栏与手势条成对隐藏（UI 不画，点击/上滑功能保留）
-        switchRow("隐藏三点与手势条（保留功能）", Constants.K_IMMERSIVE, Cfg.immersive) { Cfg.immersive = it }
-
-        section("小窗尺寸")
-        switchRow("分应用记忆窗口尺寸", Constants.K_REMEMBER_BOUNDS, Cfg.rememberBounds) { Cfg.rememberBounds = it }
-        switchRow("折叠屏状态分别记忆", Constants.K_REMEMBER_FOLD, Cfg.rememberFold) { Cfg.rememberFold = it }
+        // ★ 2026-12-11 用户要求：
+        //   ①「沉浸式小窗底栏」整个模块移除 —— 小窗手势栏的隐藏已并进下面的「手势、小白条」；
+        //   ② 记忆尺寸 / 记忆位置 / 折叠屏内外屏分别记忆三项功能删除（连底层存储一起砍掉，
+        //      「已记忆的应用尺寸」面板与「清空记忆」按钮一并去掉）。
+        section("小窗")
         switchRow("小窗比例调节（三点菜单那排比例按钮 + 放大可调范围）", Constants.K_RATIO_MENU, Cfg.ratioMenu) { Cfg.ratioMenu = it }
 
         section("分屏")
@@ -228,6 +226,7 @@ class SettingsActivity : Activity() {
             "跟随系统旋转（忽略应用的横竖屏声明：开自动旋转就跟传感器，锁定方向就跟随锁定）",
             Constants.K_IGNORE_ORIENTATION, Cfg.ignoreOrientation
         ) { Cfg.ignoreOrientation = it }
+        orientationExcludeRow()
         switchRow("方向不一致时提示旋转", Constants.K_ROTATION_HINT, Cfg.rotationHint) {
             Cfg.rotationHint = it
             RotationHint.onPrefsChanged()
@@ -252,16 +251,16 @@ class SettingsActivity : Activity() {
             Cfg.mediaIslandPull
         ) { Cfg.mediaIslandPull = it }
 
-        section("手势")
-        // 角滑已下线（2026-10-02）：该手势需要吞 MIUI 输入流才能屏蔽系统手势，
-        // 而这条链路会 ANR → SystemUI 被杀，故整体移除。设置项一并移除。
-
-        section("小白条（手势导航条）")
-        switchRow("启用小白条（淡入淡出 / 跟随手势）", Constants.K_GESTURE_HANDLE, Cfg.gestureHandle) { Cfg.gestureHandle = it }
-        switchRow("小白条跟随手指滑动", Constants.K_GESTURE_HANDLE_FOLLOW, Cfg.gestureHandleFollow) { Cfg.gestureHandleFollow = it }
-        switchRow("触摸小白条区域时显隐", Constants.K_GESTURE_HANDLE_TOUCH, Cfg.gestureHandleTouch) { Cfg.gestureHandleTouch = it }
-        switchRow("空闲时自动隐藏（沉浸）", Constants.K_GESTURE_HANDLE_IDLE, Cfg.gestureHandleIdle) { Cfg.gestureHandleIdle = it }
-        sliderRow("底部命中带距离（触发宽度，dp）", Constants.K_GESTURE_HANDLE_AREA, Cfg.gestureHandleArea, 0, 48) { Cfg.gestureHandleArea = it }
+        // ★ 2026-12-11 用户要求：手势 / 小白条原本是两个分节标题（第二个还带一行灰色小字
+        //   「手势导航条」），合并成**一行标题「手势、小白条」**，并去掉每个开关下面那行小字。
+        //   原「沉浸式小窗底栏」里唯一还在起作用的能力（隐藏小窗底部手势栏）也搬到这里。
+        section("手势、小白条")
+        switchRow("隐藏小窗手势栏", Constants.K_HIDE_MINI_HANDLE, Cfg.hideMiniHandle, showNote = false) { Cfg.hideMiniHandle = it }
+        switchRow("启用小白条", Constants.K_GESTURE_HANDLE, Cfg.gestureHandle, showNote = false) { Cfg.gestureHandle = it }
+        switchRow("小白条跟随手指滑动", Constants.K_GESTURE_HANDLE_FOLLOW, Cfg.gestureHandleFollow, showNote = false) { Cfg.gestureHandleFollow = it }
+        switchRow("触摸小白条区域时显隐", Constants.K_GESTURE_HANDLE_TOUCH, Cfg.gestureHandleTouch, showNote = false) { Cfg.gestureHandleTouch = it }
+        switchRow("空闲时自动隐藏", Constants.K_GESTURE_HANDLE_IDLE, Cfg.gestureHandleIdle, showNote = false) { Cfg.gestureHandleIdle = it }
+        sliderRow("底部命中带距离", Constants.K_GESTURE_HANDLE_AREA, Cfg.gestureHandleArea, 0, 48, "dp", showNote = false) { Cfg.gestureHandleArea = it }
         // ── 导航栏（NBI）：两个功能，各带自己的应用名单 ──
         // 实现见 Nbi.kt / NbiApply.kt：写进 HyperOS 自带的沉浸导航名单
         // （/data/system/cloudFeature_navigation_bar_immersive_rules_list.json），
@@ -279,31 +278,12 @@ class SettingsActivity : Activity() {
         navRow()
 
         section("其他")
-        switchRow("记录详细日志", Constants.K_ENABLE_LOG, Cfg.log) { Cfg.log = it; Logx.verbose = it }
-
-        section("已记忆的应用尺寸")
-        val info = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#55555A"))
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        body.addView(info)
-        refreshInfo(info)
-        body.addView(Button(this).apply {
-            text = "清空记忆"
-            setOnClickListener {
-                contentResolver.call(android.net.Uri.parse("content://${Constants.AUTHORITY}"), "clear", null, null)
-                Toast.makeText(this@SettingsActivity, "已清空", Toast.LENGTH_SHORT).show()
-                refreshInfo(info)
-            }
-        })
-
-        root.addView(Button(this).apply {
-            text = "保存并生效"
-            setOnClickListener {
-                Toast.makeText(this@SettingsActivity, "已保存（1~2 秒内生效）", Toast.LENGTH_SHORT).show()
-            }
-        })
+        switchRow("记录详细日志", Constants.K_ENABLE_LOG, Cfg.log) { Cfg.log = it; Logx.refreshNow() }
+        // ★ 2026-12-11 用户要求：日志开关下面加「清除日志」。
+        clearLogRow()
+        // ⛔ 2026-12-11 用户要求：删掉这里原来的「保存并生效」按钮。
+        //   设置项本来就是点一下立刻写 Settings.System（AppPrefs → Store），
+        //   这个按钮没有任何实际动作，只会让人以为"不点不保存"。
 
         outer.addView(ScrollView(this).apply { addView(root) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -375,8 +355,89 @@ class SettingsActivity : Activity() {
         })
     }
 
-    private fun switchRow(title: String, key: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-        val (main, note) = parseTitle(title)
+    /**
+     * 「跟随系统旋转」的**例外应用**入口（2026-12-12 用户要求）。
+     *
+     * 有些应用的方向声明本身就是它的一部分 —— 游戏（横屏）、相机、只做竖屏的阅读器 ——
+     * 强行让它们跟系统转，画面会错位或操作区落在屏幕外。这里给一份例外名单，
+     * 名单里的应用保留自己的 manifest / `setRequestedOrientation` 声明。
+     *
+     * 名单存在 [Constants.K_IGNORE_ORIENTATION_EXCLUDE]（逗号分隔，可含 `com.foo.*` 通配），
+     * hook 侧见 ForceOrient#setExclude。选择器 = 搜索 + 多选（[ExcludePickActivity]）。
+     */
+    private fun orientationExcludeRow() {
+        val label = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#55555A"))
+            setPadding(dp(4), dp(2), 0, dp(2))
+        }
+        /** 名单里两档各几个（裸包名等无效项不再计入）。 */
+        fun counts(): Pair<Int, Int> {
+            var portrait = 0; var landscape = 0
+            Cfg.ignoreOrientationExclude
+                .split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+                .forEach { item ->
+                    when {
+                        item.endsWith("=1") -> portrait++
+                        item.endsWith("=2") -> landscape++
+                    }
+                }
+            return portrait to landscape
+        }
+        fun refresh() {
+            val (p, l) = counts()
+            label.text = "当前例外：锁竖屏 $p 个 · 锁横屏 $l 个" +
+                    "（锁定后族内仍跟着屏幕翻转；桌面与系统界面不参与）"
+        }
+        refresh()
+        body.addView(label)
+
+        body.addView(Button(this).apply {
+            text = "例外应用（锁横屏 / 锁竖屏）"
+            setOnClickListener {
+                ExcludePickActivity.open(this@SettingsActivity, Cfg.ignoreOrientationExclude) { v ->
+                    // 写入走 root（普通应用写不进 Settings.System），并**回读校验**：
+                    // 只有系统设置库里真的变成这个值才算保存成功，失败要明说。
+                    AppPrefs.putString(
+                        this@SettingsActivity, Constants.K_IGNORE_ORIENTATION_EXCLUDE, v
+                    ) { saved ->
+                        if (saved) {
+                            Cfg.ignoreOrientationExclude = v
+                            // 本进程内同步推进 Java 侧名单，再让 hook 侧下一次配置刷新一起读到
+                            ForceOrient.setExclude(v)
+                            Cfg.reloadThrottled(0)
+                            refresh()
+                            val (p, l) = counts()
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                "已保存：锁竖屏 $p · 锁横屏 $l。已打开的应用重进一次（或转一下手机）即按新策略走",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                "保存失败：名单没写进系统设置（root 写入或回读校验未通过），可在诊断里看日志",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /**
+     * 开关行。
+     * @param showNote false = 标题原样显示（不拆括号说明、也不画下面那行灰色小字）。
+     */
+    private fun switchRow(
+        title: String,
+        key: String,
+        checked: Boolean,
+        showNote: Boolean = true,
+        onChange: (Boolean) -> Unit,
+    ) {
+        val (main, note) = if (showNote) parseTitle(title) else title to null
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(4))
@@ -444,8 +505,17 @@ class SettingsActivity : Activity() {
         })
     }
 
-    private fun sliderRow(title: String, key: String, value: Float, min: Int, max: Int, unit: String = "dp", onChange: (Float) -> Unit) {
-        val (mainTitle, note) = parseTitle(title)
+    private fun sliderRow(
+        title: String,
+        key: String,
+        value: Float,
+        min: Int,
+        max: Int,
+        unit: String = "dp",
+        showNote: Boolean = true,
+        onChange: (Float) -> Unit,
+    ) {
+        val (mainTitle, note) = if (showNote) parseTitle(title) else title to null
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(6), 0, dp(6))
@@ -483,17 +553,49 @@ class SettingsActivity : Activity() {
         })
         body.addView(row)
     }
-    private fun refreshInfo(tv: TextView) {
-        // App 进程内存里没有 bounds，必须先经 Provider 拉一次，否则列表永远是空的
-        Bounds.loadNow(this)
-        val dm = resources.displayMetrics
-        val all = Bounds.all()
-        val sb = StringBuilder()
-        sb.append(Bounds.screenStateLabel(this))
-        sb.append("    dpi=${dm.densityDpi}\n")
-        sb.append("记忆 key = 包名|屏幕宽x高，共 ${all.size} 条\n")
-        if (all.isEmpty()) sb.append("（暂无记录）")
-        else all.entries.take(30).forEach { (k, r) -> sb.append("$k → ${r.width()}x${r.height()} @${r.left},${r.top}\n") }
-        tv.text = sb.toString()
+    /**
+     * 「清除日志」（2026-12-11 用户要求，放在「记录详细日志」下方）。
+     *
+     * 本模块的日志只有两个落点，两个一起清：
+     * ① **logcat** —— [Logx] 的镜像通道（`Log.i/d/e`，tag=OS4FreeFromX）；
+     * ② **LSPosed 面板的模块日志** —— `/data/adb/lspd/log/modules_*.log` / `verbose_*.log`
+     *    （lspd 以追加方式写，就地 `: >` 截断即可，文件句柄仍有效、不需要重启 daemon）。
+     *
+     * 两处都要 root：logcat 缓冲需要 READ_LOGS，`/data/adb` 目录普通应用写不了。
+     * 走 `su -c` 一条脚本做完，避免分两次弹授权。
+     */
+    private fun clearLogRow() {
+        body.addView(Button(this).apply {
+            text = "清除日志"
+            setOnClickListener {
+                Toast.makeText(this@SettingsActivity, "正在清除日志…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val r = runCatching {
+                        val script = listOf(
+                            "logcat -b main -b system -b crash -c 2>/dev/null",
+                            "for f in /data/adb/lspd/log/modules_*.log /data/adb/lspd/log/verbose_*.log; do",
+                            "  [ -f \"\$f\" ] && : > \"\$f\"",
+                            "done",
+                            "echo cleared"
+                        ).joinToString("\n")
+                        val p = ProcessBuilder("su", "-c", script)
+                            .redirectErrorStream(true).start()
+                        val out = p.inputStream.bufferedReader().readText().trim()
+                        val code = p.waitFor()
+                        code to out
+                    }
+                    runOnUiThread {
+                        val ok = r.isSuccess && r.getOrNull()?.first == 0 &&
+                                r.getOrNull()?.second?.contains("cleared") == true
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            if (ok) "已清除：logcat 缓冲 + LSPosed 模块日志文件"
+                            else "清除失败（需要 root）：${r.exceptionOrNull() ?: r.getOrNull()?.second}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.apply { isDaemon = true; name = "os4ffx-clearlog" }.start()
+            }
+        })
     }
 }

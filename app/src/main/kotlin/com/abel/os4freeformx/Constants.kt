@@ -2,7 +2,7 @@ package com.abel.os4freeformx
 
 /** 模块常量：包名、prefs 名、配置键、目标类名。 */
 object Constants {
-    const val VERSION = "0.9.24"
+    const val VERSION = "0.9.35"
     const val PREFS_CFG = "os4freeformx_cfg"
     const val PREFS_BOUNDS = "os4freeformx_bounds"
     const val AUTHORITY = "com.abel.os4freeformx.store"
@@ -21,9 +21,14 @@ object Constants {
 
     // ---- 配置键 ----
     const val K_ENABLE_LOG = "enable_log"
-    const val K_IMMERSIVE = "immersive"              // 2.4 沉浸式底栏
-    const val K_REMEMBER_BOUNDS = "remember_bounds"  // 2.2 分应用记忆
-    const val K_REMEMBER_FOLD = "remember_fold"      // 折叠态分别记忆
+    /**
+     * 隐藏小窗手势栏（原「沉浸式小窗底栏」并入小白条模块，2026-12-11）。
+     * 只管**小窗自己那条底部手势栏**（视图与触摸逻辑保留，只是不绘制、不预留 insets）；
+     * 顶部三点栏交回 MIUI 原生，不再受这个开关影响。
+     */
+    const val K_HIDE_MINI_HANDLE = "hide_mini_handle"
+    // 注（2026-12-11）：记忆尺寸 / 记忆位置 / 折叠屏内外屏分别记忆三项功能已按用户要求删除，
+    // 对应的配置键（remember_bounds / remember_fold）与存储链路一并去掉。
     // 小窗比例调节（三点菜单那排比例按钮 + 放大可调尺寸范围）。
     // 关掉后模块完全不碰 MIUI 的菜单与缩放上限 —— 避免"背景框大于应用可操作区、底部一片白"。
     const val K_RATIO_MENU = "ratio_menu"
@@ -130,10 +135,22 @@ object Constants {
      */
     const val K_IGNORE_ORIENTATION = "ignore_orientation"
     /**
-     * 上面那条的排除名单：逗号分隔，支持 `com.foo.*` 前缀通配。
+     * 上面那条的**例外名单**：逗号分隔的包名，支持 `com.foo.*` 前缀通配。
+     *
+     * 名单里的应用保留自己声明的方向（游戏横屏、相机、只做竖屏的阅读器），
+     * 其余应用继续跟随系统旋转。设置页「旋屏 → 例外应用」提供搜索 + 多选界面
+     * （ExcludePickActivity），勾完立刻写回这里。
+     *
      * 默认排掉桌面与系统界面（它们在横屏下有各自的布局策略，跟着转只会错位）。
      */
     const val K_IGNORE_ORIENTATION_EXCLUDE = "ignore_orientation_exclude"
+
+    // 名单里每一项的**方向策略**（2026-12-13 定稿：只有两档，写成 `pkg=1` / `pkg=2`）。
+    // 两档在各自族内都跟随系统旋转：竖屏正竖↔倒竖、横屏左横↔右横（实现用 USER_PORTRAIT/USER_LANDSCAPE）。
+    /** 锁竖屏。 */
+    const val ORIENT_PORTRAIT = 1
+    /** 锁横屏。 */
+    const val ORIENT_LANDSCAPE = 2
     // ── 魔法窗口（magic-windows）：宽屏把应用收成固定比例 + 两侧模糊 ──
     /** 总开关 */
     const val K_MAGIC_WINDOW = "magic_window"
@@ -144,9 +161,8 @@ object Constants {
     const val FREEFORM_MAX_COUNT = 256
 
     const val DEF_ENABLE_LOG = false
-    const val DEF_IMMERSIVE = true
-    const val DEF_REMEMBER_BOUNDS = true
-    const val DEF_REMEMBER_FOLD = true
+    /** 隐藏小窗手势栏：默认开（等价于原来「沉浸式小窗底栏」唯一真正在做的视觉隐藏）。 */
+    const val DEF_HIDE_MINI_HANDLE = true
     const val DEF_RATIO_MENU = true
     // 分屏四项默认开（移植即生效；均为热开关，关掉立刻退回系统原行为，不用重启 SystemUI）
     const val DEF_SPLIT_UNLOCK_DIR = true

@@ -56,7 +56,7 @@ object Hooks {
     }
 
     fun installSystemServer(m: MainHook, cl: ClassLoader) {
-        Logx.always("installSystemServer: remember=${Cfg.rememberBounds}")
+        Logx.always("installSystemServer: 记忆功能已删除（只保留比例菜单的一次性目标投递）")
         attachLogSink()
         installLaunchBounds(m, cl)
         // ★ 注：小窗「无极调节」（FreeRatio.kt）已在 v0.7.0 整体移除，system_server 侧不留任何相关 hook。
@@ -170,7 +170,6 @@ object Hooks {
         Cfg.reloadSoon()
         Logx.always("installSystemUi: 配置将在启动完成后异步加载")
         installLaunchBounds(m, cl)
-        runCatching { installRotationGeometryHook(m, cl) }.onFailure { Logx.e("旋转几何钩子失败", it) }
         installImmersive(m, cl)
         installRatioMenu(m, cl)
         runCatching { SplitTest.install(cl) }.onFailure { Logx.e("分屏测试入口失败", it) }
@@ -247,8 +246,6 @@ object Hooks {
         // 诊断探针：定位「拖手势条到左上/右上」判定到底在哪个类（只打日志，不改行为）
         // 诊断：分屏时状态栏内容为何不可见（只打"被隐藏"的子视图，量很小）
         // 诊断探针：枚举 MIUI 小窗"尺寸/动画"链路的类与方法（旋转后比例从哪来 —— 只为定位，不改行为）
-        // ★ 主修复：在 MIUI 算 (bounds, scale) 的地方换成记忆值
-        runCatching { installSizeLevelHook(m, cl) }.onFailure { Logx.e("尺寸档位挂钩安装失败", it) }
         // ★★★ 旋屏（2026-11-20 自 OS4 Themer **原样移植**）
         //   ① 方向不一致时弹旋钮（RotationHint.java，2615 行）
         //   ② 点旋钮 = 强制旋转（OrientationForcer.java，741 行）
@@ -923,79 +920,6 @@ object Hooks {
      *   ⇒ 两者**成对**交给 MIUI，外框（bounds×scale）与内框（渲染）同源 —— 不会有白边；
      *     且不关窗、不重开 —— 不会有操作部位错位。
      */
-    private fun installSizeLevelHook(m: MainHook, cl: ClassLoader) {
-        val cls = runCatching {
-            Class.forName("com.android.wm.shell.multitasking.common.MultiTaskingSizeLevel", false, cl)
-        }.getOrNull() ?: run {
-            Logx.e("尺寸档位: 找不到 MultiTaskingSizeLevel")
-            return
-        }
-        val infoCls = runCatching {
-            Class.forName("com.android.wm.shell.multitasking.common.MultiTaskingSizeLevel\$LevelInfo", false, cl)
-        }.getOrNull()
-        if (infoCls == null) {
-            Logx.e("尺寸档位: 找不到 LevelInfo")
-            return
-        }
-        // LevelInfo(Rect, float) 构造器
-        val ctor = infoCls.declaredConstructors.firstOrNull { c ->
-            c.parameterTypes.size == 2 &&
-                c.parameterTypes[0] == Rect::class.java &&
-                c.parameterTypes[1] == java.lang.Float.TYPE
-        } ?: infoCls.declaredConstructors.firstOrNull()
-        if (ctor == null) {
-            Logx.e("尺寸档位: LevelInfo 无可用构造器")
-            return
-        }
-        runCatching { ctor.isAccessible = true }
-        var n = 0
-        cls.declaredMethods.filter { it.name == "getDestBoundsAndScale" }.forEach { method ->
-            if (m.hookExecutable(method, XposedInterface.Hooker { chain ->
-                    val res = chain.proceed()
-                    try {
-                        val scale = res?.let { call(it, "getScale") as? Float } ?: 0f
-                        val arg0 = chain.getArg(0) as? Rect
-                        val cur = res?.let { call(it, "getBounds") as? Rect }
-                        Logx.always("尺寸档位: getDestBoundsAndScale($arg0) -> bounds=$cur scale=$scale")
-                        val ctx = AppCtx.get()
-                        val pkg = lastFreeformPkg               // 最近一次见到的小窗应用（见 installLaunchBounds）
-                        if (ctx != null && pkg != null && scale > 0f) {
-                            val screen = Bounds.screenKey(ctx)
-                            val memo = Bounds.get(ctx, pkg, screen) ?: Bounds.getAny(ctx, pkg)
-                            if (memo != null) {
-                                val dm = ctx.resources.displayMetrics
-                                val area = Rect(0, statusBarHeight(ctx), dm.widthPixels, dm.heightPixels)
-                                // ★ 修复（v0.4.48「只记点」模型）：memo 是 1×1 的退化矩形（只存左上角点）。
-                                //   原代码直接 clampKeepRatio(memo) ⇒ 1×1 窗 ⇒ 窗口退化成 1×1 像素。
-                                //   与 installLaunchBounds 保持一致：只取 memo 的位置，尺寸沿用 MIUI 现算的 cur，
-                                //   既保住"只记点"语义，又不会把窗口缩成 1×1。
-                                val t = if (memo.width() <= 1 || memo.height() <= 1) {
-                                    if (cur != null && cur.width() > 1 && cur.height() > 1)
-                                        Rect(memo.left, memo.top, memo.left + cur.width(), memo.top + cur.height())
-                                    else null
-                                } else {
-                                    Bounds.clampKeepRatio(memo, area)
-                                }
-                                if (t != null && (cur == null || cur.width() != t.width() || cur.height() != t.height() ||
-                                    cur.left != t.left || cur.top != t.top
-                                )) {
-                                    val replaced = ctor.newInstance(t, scale)
-                                    Logx.always("尺寸档位★: 用记忆替换 -> bounds=$t scale=$scale（$pkg）")
-                                    return@Hooker replaced
-                                }
-                            }
-                        }
-                    } catch (t: Throwable) {
-                        Logx.e("尺寸档位替换失败", t)
-                    }
-                    res
-                })) {
-                n++
-                Logx.always("尺寸档位: hook 成功 getDestBoundsAndScale")
-            }
-        }
-        Logx.always("尺寸档位: 共挂 $n 个")
-    }
 
     /**
      * ★★★ v0.4.43 正解（用户 2026-10-06 点破："能不能把记忆里的比例值直接就给它？"）——**能**。
@@ -1013,65 +937,6 @@ object Hooks {
      * 返回 `java.util.Pair`（public 字段 `first`/`second`），反射写回 `first`(Rect)。
      * 任何异常都吞掉并退回 MIUI 原值 —— 宁可不改，也绝不把窗口搞坏。
      */
-    private fun installRotationGeometryHook(m: MainHook, cl: ClassLoader) {
-        val cls = runCatching { Class.forName(Constants.CLS_FREEFORM_MODE_UTILS, false, cl) }.getOrNull()
-        if (cls == null) {
-            Logx.e("旋转几何钩子: 找不到 ${Constants.CLS_FREEFORM_MODE_UTILS}")
-            return
-        }
-        var n = 0
-        cls.declaredMethods.filter { it.name == "calculateBoundsAndScaleAfterScreenRotation" }
-            .forEach { method ->
-                if (m.hookExecutable(method, XposedInterface.Hooker { chain ->
-                        val res = chain.proceed()
-                        runCatching {
-                            Cfg.reloadThrottled()
-                            if (!Cfg.rememberBounds) return@runCatching
-                            val info = chain.getArg(1)
-                            val pkg = info?.let { field(it, "mPackageName") } as? String
-                            val first = res?.javaClass?.getField("first")?.get(res)
-                            if (info == null || pkg == null || first !is Rect) return@runCatching
-                            val ctx = (chain.getArg(0) as? Context) ?: AppCtx.get() ?: return@runCatching
-                            val dispId = (field(info, "mDisplayId") as? Int) ?: -1
-                            val screen = Bounds.screenKeyFor(ctx, dispId)
-                            val memo = Bounds.get(ctx, pkg, screen) ?: Bounds.getAny(ctx, pkg)
-                                ?: return@runCatching
-                            val dm = ctx.resources.displayMetrics
-                            val area = Rect(0, statusBarHeight(ctx), dm.widthPixels, dm.heightPixels)
-                            val before = Rect(first)
-                            // ★ 修复（v0.4.48「只记点」模型）：memo 是 1×1 退化矩形时，只取位置、
-                            //   尺寸沿用 MIUI 刚算的 before，避免旋转后窗口退化成 1×1。
-                            val target = if (memo.width() <= 1 || memo.height() <= 1) {
-                                if (before.width() > 1 && before.height() > 1)
-                                    Rect(memo.left, memo.top, memo.left + before.width(), memo.top + before.height())
-                                else null
-                            } else {
-                                Bounds.clampKeepRatio(memo, area)
-                            } ?: return@runCatching
-                            if (before.left == target.left && before.top == target.top &&
-                                before.width() == target.width() && before.height() == target.height()
-                            ) {
-                                Logx.always("旋转几何: MIUI 算的 $before 已符合记忆（$pkg）")
-                            } else {
-                                first.set(target)
-                                Logx.always(
-                                    "旋转几何: 直接给 MIUI 记忆矩形 $pkg " +
-                                        "${before.width()}x${before.height()} -> " +
-                                        "${target.width()}x${target.height()} @${target.left},${target.top}"
-                                )
-                            }
-                        }.onFailure { Logx.e("旋转几何钩子执行失败（已退回 MIUI 原值）", it) }
-                        res
-                    })) {
-                    n++
-                    Logx.always(
-                        "旋转几何钩子: 挂上 ${method.name}" +
-                            method.parameterTypes.joinToString(",", "(", ")") { it.simpleName }
-                    )
-                }
-            }
-        if (n == 0) Logx.e("旋转几何钩子: calculateBoundsAndScaleAfterScreenRotation 一个重载都没挂上")
-    }
 
     private fun installLaunchBounds(m: MainHook, cl: ClassLoader) {
         val cls = runCatching { Class.forName(Constants.CLS_MULTIWINDOW_UTILS, false, cl) }.getOrNull() ?: run {
@@ -1119,25 +984,12 @@ object Hooks {
                                     //   完全等于记忆），模块**绝不能再触发"对账关窗重开"** ——
                                     //   那正是用户看到的「黑屏 → 被关掉 → 再打开」。
                                     //   只有模块自己重开（栈里有 Hooks.relaunch*）不算用户主动。
-                                    if (st.contains("Sidebar", ignoreCase = true) ||
-                                        st.contains("launchLinkageAnimationFromIcon") ||
-                                        st.contains("LinkageController", ignoreCase = true) ||
-                                        st.contains("HyperGesture", ignoreCase = true)
-                                    ) {
-                                        userOpenUntil[pkg] =
-                                            android.os.SystemClock.elapsedRealtime() + 8_000
-                                        Logx.always("用户主动开窗(侧边栏): pkg=$pkg ⇒ 8s 内禁止对账关窗")
-                                    }
                                 }
                             }
                             // isMiniFreeformMode 只对 13 参数版可判断；更短的定制重载一律按普通小窗处理
                             val mini = miniIdx >= 0 && (chain.getArg(miniIdx) as? Boolean == true)
-                            // ★ 注意：不能再写 `Cfg.rememberBounds &&` 作为整段门禁。
-                            // 比例调整（三点菜单那排比例按钮）是用户的**显式操作**，它把算好的目标尺寸
-                            // 写进「记忆」再关掉重开小窗；而落地靠的正是这里。若整段被 rememberBounds 挡住，
-                            // 用户关掉「分应用记忆窗口尺寸」后，比例按钮等于没按 —— 真机复现：
-                            // 选 1:1 后窗口仍是系统默认（实测 1170×1870 而非正方形）。
-                            // 所以：先无条件应用「本次刚算出的目标尺寸(pendingTarget)」，记忆开关只影响"记忆"那一支。
+                            // 比例调整（三点菜单那排比例按钮）是用户的**显式操作**：目标矩形经
+                            // pendingTarget（同进程）/ RatioHandoff（跨进程）投递到这里落地。
                             if (res != null && !mini && !pkg.isNullOrEmpty()) {
                                 val ctx = (if (ctxIdx >= 0) chain.getArg(ctxIdx) as? Context else null) ?: AppCtx.get()
                                 if (ctx != null) {
@@ -1146,27 +998,21 @@ object Hooks {
                                     if (pending != null) {
                                         Logx.always("套用比例目标 $pkg@$screen -> $pending（不受记忆开关限制）")
                                     }
-                                    val memo = pending ?: if (Cfg.rememberBounds) Bounds.get(ctx, pkg, screen) else null
+                                    // ★ 2026-12-11 用户要求删除「记忆尺寸 / 记忆位置 / 内外屏分别记忆」
+                                    //   ⇒ 这里只剩**比例菜单的一次性目标**（同进程 pendingTarget，
+                                    //   或跨进程 RatioHandoff，30s 过期）。都没有就交回 MIUI 默认几何。
+                                    val memo = pending ?: RatioHandoff.peek(ctx, pkg, screen)?.rect
                                     if (memo == null) {
-                                        Logx.once("ffr-none-$pkg", "当前屏无 $pkg 记忆，交回系统默认（不再借其它屏记忆）")
-                                    } else if (pending != null) {
-                                        // 比例菜单指定的目标：**整块**套用（位置+尺寸一起，见下）
-                                        // ★ v0.4.46：同样要缩回屏内 —— pendingTarget 由"按屏幕可视区
-                                        //   clamp 后的目标"或 reopenAtMemory 登记，仍可能比屏幕宽/高（内屏
-                                        //   记忆在外屏上用），越界就半边在屏外。
+                                        Logx.once("ffr-none-$pkg", "无比例目标 ⇒ 按 MIUI 默认几何开窗（记忆功能已删除）")
+                                    } else {
+                                        // 比例菜单指定的目标：**整块**套用（位置+尺寸一起）
                                         val pfit = fitIntoDisplay(ctx, memo)
-                                        // ★★★ v0.4.80 兜底：**绝不允许把退化矩形套给窗口**。
-                                        //   真机事故：记忆点被写坏后，这里把窗口设成了 1×1 像素 ⇒
-                                        //   白屏 + 拖不动（音频仍在播），用户只能强杀小窗。
-                                        //   `pendingTarget` 是"整块"套用（位置+尺寸一起），一旦里面是
-                                        //   退化值就会直接毁掉窗口；这里发现退化就**放弃套用**，
-                                        //   交回 MIUI 自己的默认几何（安全侧）。
+                                        // ★ v0.4.80 兜底：**绝不允许把退化矩形套给窗口**（会被缩成 1×1）。
                                         if (pfit.width() < 100 || pfit.height() < 100) {
                                             Logx.e(
                                                 "套用比例目标: 目标退化 $pfit（${pfit.width()}x${pfit.height()}）" +
                                                     " ⇒ 放弃套用，交回 MIUI 默认几何（避免窗口被缩成 1×1）"
                                             )
-                                            // 不套用、不报错：让 res 保持 MIUI 自己算出的值
                                         } else {
                                             if (rectIdx >= 0) (chain.getArg(rectIdx) as? Rect)?.set(pfit)
                                             res.set(pfit)
@@ -1175,68 +1021,11 @@ object Hooks {
                                                     (if (pfit != memo) "（已从 $memo 缩回屏内）" else "")
                                             )
                                         }
-                                    } else {
-                                        // ★★★ v0.4.48 用户要求：「去除对尺寸的记忆，只记忆横竖屏和
-                                        //   小窗的左上角那个点的位置」。
-                                        //   ⇒ 恢复方式 = **MIUI 刚算出的尺寸 + 记忆里的左上角点**：
-                                        //     · 尺寸：完全用 MIUI 这次算出来的（`res`），模块不碰 ⇒ 比例/尺寸
-                                        //       永远跟随系统，不会再出现"记忆里的旧尺寸把比例顶回去"
-                                        //     · 位置：把 MIUI 的矩形**平移**到记忆点（只改 left/top，
-                                        //       宽高原样保留）
-                                        //   这样同时根除了前几轮的两个老问题：
-                                        //     ①「旋转后比例被切回原始」—— 因为尺寸不再由记忆提供
-                                        //     ②「半边在屏幕外」—— 因为尺寸来自 MIUI，它自己是合屏的；
-                                        //        位置再做一次"夹回屏内"即可（只夹位置，不缩尺寸）
-                                        val systemDefault = Rect(res)
-                                        // ★★★ v0.4.53 用户反馈：「小窗被切换为横屏之后，会被系统立马拉回竖屏」。
-                                        //
-                                        //   根因：v0.4.48「去掉尺寸记忆」之后，恢复端**只用记忆点**，
-                                        //   尺寸完全交给 MIUI ⇒ 横屏形状丢失，重开又回竖屏。
-                                        //   而"比例"其实一直存在比例槽里（`putPoint(..., memoScale)`），
-                                        //   但**恢复端从未读它**（全库 `Bounds.getScale` 零调用）。
-                                        //   真机取证（02:10:15）：横屏算对了 `Rect(0,162-1672,1208)`，
-                                        //   重开后却是 `473,445-1643,2314`（1170x1869 竖屏）。
-                                        //
-                                        //   修法：**只把"方向"从比例槽里读回来**，不恢复尺寸数值 ——
-                                        //   这样既满足"不记尺寸"，又让横屏保持横屏：
-                                        //     · 比例 >= 1 ⇒ 用户要的是横屏形状 ⇒ 把 MIUI 的宽高对调
-                                        //     · 比例 <  1 ⇒ 竖屏 ⇒ 保持 MIUI 原样
-                                        //   尺寸大小仍由 MIUI 决定（我们只交换宽高，不指定具体数值）。
-                                        val memoDir = Bounds.getOrientation(ctx, pkg, screen)
-                                        val sysL = systemDefault.width() > systemDefault.height()
-                                        var w = systemDefault.width()
-                                        var h = systemDefault.height()
-                                        if (memoDir != null && memoDir != sysL) {
-                                            // MIUI 给的形状与记忆方向不符 ⇒ 对调宽高（保住它的"长边"量级）
-                                            val tmp = w; w = h; h = tmp
-                                        }
-                                        val target = Rect(memo.left, memo.top, memo.left + w, memo.top + h)
-                                        // 只夹**位置**：保证窗口完整落在屏内（尺寸不动，故不会变形）
-                                        val placed = placeInside(ctx, target)
-                                        // ★ v0.4.80 同样的兜底：尺寸取自 MIUI(systemDefault) 本应安全，
-                                        //   但若 MIUI 这次给的就是退化值（拖动/重开中），也别把它传下去。
-                                        if (placed.width() < 100 || placed.height() < 100) {
-                                            Logx.e(
-                                                "恢复(记忆点+方向): 几何退化 $placed" +
-                                                    "（MIUI尺寸=${systemDefault.width()}x${systemDefault.height()}）" +
-                                                    " ⇒ 放弃套用，交回 MIUI 默认几何"
-                                            )
-                                        } else {
-                                            if (rectIdx >= 0) (chain.getArg(rectIdx) as? Rect)?.set(placed)
-                                            res.set(placed)
-                                            Logx.always(
-                                                "恢复(记忆点+方向) $pkg@$screen -> $placed" +
-                                                "（记忆点=${memo.left},${memo.top} 记忆方向=" +
-                                                "${if (memoDir == null) "无" else if (memoDir) "横" else "竖"} " +
-                                                "MIUI尺寸=${systemDefault.width()}x${systemDefault.height()}" +
-                                                    (if (placed != target) " 已夹回屏内" else "") + "）"
-                                            )
-                                        }
                                     }
                                 }
                             }
                         } catch (t: Throwable) {
-                            Logx.e("套用记住的 bounds 失败", t)
+                            Logx.e("套用比例目标失败", t)
                         }
                         res
                     })) {
@@ -1266,9 +1055,17 @@ object Hooks {
         }
     }
 
-    // ---------------- 2.4 沉浸式底栏 ----------------
+    // ---------------- 2.4 隐藏小窗手势栏（原「沉浸式小窗底栏」，2026-12-11 归并进小白条） ----------------
 
     private fun installImmersive(m: MainHook, cl: ClassLoader) {
+        // ★★★★★ 2026-12-11 用户要求：「把沉浸式小窗底栏这个模块移除掉，把小窗的导航栏手势条
+        //   隐藏放到小白条模块，命名为『隐藏小窗手势栏』」。
+        //
+        //   ⇒ 这个函数现在只做**一件事**：小窗自己那条底部手势栏不绘制 / 不预留 insets。
+        //     开关从 `Cfg.immersive`（沉浸式小窗底栏）换成 `Cfg.hideMiniHandle`
+        //     （设置在设置页「手势、小白条」区块里）。顶部三点栏本来就已经交回 MIUI 原生
+        //     （v0.4.46 起），不受本开关影响。
+        //
         // ★★★ v0.4.46 用户反馈：「部分 APP（微信/酷安）没有顶栏，也就是没有"三点"状态菜单的
         //   背景栏，导致三点按钮跟应用的顶栏产生冲突」→ 选择**恢复原生三点栏（放弃该项沉浸）**。
         //
@@ -1296,7 +1093,7 @@ object Hooks {
             arrayOf<Class<*>>(android.graphics.Canvas::class.java),
             XposedInterface.Hooker { chain ->
                 Cfg.reloadThrottled()
-                if (Cfg.immersive) {
+                if (Cfg.hideMiniHandle) {
                     Logx.once("hide-bottom-bar", "小窗底部栏: 已彻底隐藏（无条件不绘制）")
                     null
                 } else chain.proceed()
@@ -1334,7 +1131,7 @@ object Hooks {
                 "getDisplayStableInsets", null,
                 XposedInterface.Hooker { chain ->
                     Cfg.reloadThrottled()
-                    if (Cfg.immersive) {
+                    if (Cfg.hideMiniHandle) {
                         Logx.once("ms-fill", "多分屏满屏: displayStableInsets -> 空")
                         Rect()
                     } else chain.proceed()
@@ -1351,7 +1148,7 @@ object Hooks {
                     val r = chain.proceed()
                     runCatching {
                         Cfg.reloadThrottled()
-                        if (Cfg.immersive) {
+                        if (Cfg.hideMiniHandle) {
                             val o = chain.thisObject
                             val dot = field(o, "mDotInsetsHeight") as? Int
                             val bottom = field(o, "mBottomInsetsHeight") as? Int
@@ -1420,7 +1217,7 @@ object Hooks {
                     arrayOf<Class<*>>(android.graphics.Canvas::class.java),
                     XposedInterface.Hooker { chain ->
                         Cfg.reloadThrottled()
-                        if (Cfg.immersive) {
+                        if (Cfg.hideMiniHandle) {
                             Logx.once("ms-hide-" + cls0.substringAfterLast('.'), "已隐藏多分屏栏: $cls0")
                             null
                         } else chain.proceed()
@@ -1434,18 +1231,17 @@ object Hooks {
         m.hookMethod(cl, Constants.CLS_DECOR_BOTTOM, "updateRootView", null,
             XposedInterface.Hooker { chain ->
                 val r = chain.proceed()
-                markBar(chain.thisObject) { Cfg.immersive }
+                markBar(chain.thisObject) { Cfg.hideMiniHandle }
                 r
             })
 
         // ① 隐藏 MIUI 自带的角标/缩放描边视觉（保留其触摸逻辑；我们用自己的手柄）
+        //    ★ 2026-12-11：这一条**不再受开关控制**（它原本挂在「沉浸式小窗底栏」下，
+        //      但"隐藏小窗手势栏"这个名字不该管描边）。描边是纯视觉干扰，固定隐藏。
         m.hookMethod(cl, Constants.CLS_CORNER_TIP, "updateFreeformSurfaceStroke", null,
             XposedInterface.Hooker { chain ->
-                Cfg.reloadThrottled()
-                if (Cfg.immersive) {
-                    Logx.once("hide-corner-stroke", "已隐藏 MIUI 自带缩放描边")
-                    null
-                } else chain.proceed()
+                Logx.once("hide-corner-stroke", "已隐藏 MIUI 自带缩放描边")
+                null
             })
 
         // 上/下 insets：**顶部恢复原生占位**（v0.4.46：顶部三点栏回归 MIUI 原生，
@@ -1460,7 +1256,7 @@ object Hooks {
         m.hookMethod(cl, Constants.CLS_DECOR_BOTTOM, "updateInsets", null,
             XposedInterface.Hooker { chain ->
                 Cfg.reloadThrottled()
-                if (Cfg.immersive) {
+                if (Cfg.hideMiniHandle) {
                     Logx.once("skipBottomInsets", "沉浸: 不再为底部手势条预留 insets（task=${taskId(chain.thisObject)}）")
                     null
                 } else chain.proceed()
@@ -1566,64 +1362,8 @@ object Hooks {
                 })
         }.onFailure { Logx.e("挂 getResizeOriFreeformScale 失败", it) }
 
-        // 迷你/贴边态点回来时，恢复成**记忆**的位置与尺寸（用户确认这条好用）
-        runCatching {
-            val tiCls = Class.forName(Constants.CLS_FF_TASK_INFO, false, cl)
-            m.hookMethod(cl, Constants.CLS_MINI_HANDLER, "getRestoredBounds",
-                arrayOf(tiCls, Rect::class.java),
-                XposedInterface.Hooker { chain ->
-                    val r = chain.proceed()
-                    try {
-                        val ti = chain.getArg(0)
-                        val rect = chain.getArg(1) as? Rect
-                        val ctx = AppCtx.get()
-                        if (rect != null && ctx != null) {
-                            val info = call(ti, "getTaskInfo")
-                            val pkg = info?.let { taskPkg(it) }
-                            val memo = pkg?.let { Bounds.get(ctx, it, Bounds.screenKey(ctx)) }
-                            if (memo != null) {
-                                if (memo.width() <= 1 || memo.height() <= 1) {
-                                    // ★ 2026-10-22 修复（用户报「迷你窗点回来背景很大、可操作区很小」）：
-                                    //   `Bounds.putPoint` 存的是「只记左上角」的 1×1 占位矩形（比例调整路径），
-                                    //   以前这里把它当完整矩形 rect.set ⇒ 窗口真实 bounds 变成 1×1，
-                                    //   而 freeformScale 仍是迷你态的 0.24 ⇒ 内容缩到不可见、装饰层却按大窗口画。
-                                    //   现在：点记忆只取左上角，尺寸用系统给的恢复目标，并夹回屏内。
-                                    val w = rect.width().coerceAtLeast(1)
-                                    val h = rect.height().coerceAtLeast(1)
-                                    val dm = ctx.resources.displayMetrics
-                                    val left = memo.left.coerceIn(0, (dm.widthPixels - w).coerceAtLeast(0))
-                                    val top = memo.top.coerceIn(0, (dm.heightPixels - h).coerceAtLeast(0))
-                                    rect.set(left, top, left + w, top + h)
-                                    runCatching {
-                                        Logx.always(
-                                            "迷你恢复: 点记忆(${memo.left},${memo.top}) + 系统尺寸 ${w}x${h} -> $rect " +
-                                                "诊断: scale=${runCatching { call(ti, "getFreeformScale") }.getOrNull()}"
-                                        )
-                                    }
-                                } else {
-                                    // ★ 原样套用（不再按屏幕 clampKeepRatio）：记忆本来就是 MIUI 未缩放坐标里的 rect，
-                                    //   夹取只会把用户放好的位置改成"右下贴边"。几何适配交回 MIUI。
-                                    rect.set(memo)
-                                    // 只替换恢复矩形，**不改 scale**：之前覆盖 scale 是为了修尺寸记忆，
-                                    // 但后来证明那是别的原因，而覆盖 scale 会让 mini→正常的转换异常
-                                    // （真机：贴边迷你态点击不再回到悬浮窗，而是点到内容）。
-                                    runCatching {
-                                        val sc = runCatching { call(ti, "getFreeformScale") }.getOrNull()
-                                        Logx.always(
-                                            "迷你恢复: 套用记忆 $memo（scale 保持系统值）诊断: " +
-                                                "real=${runCatching { call(ti, "getBounds") }.getOrNull()} " +
-                                                "visual=${runCatching { call(ti, "getScaledBounds") }.getOrNull()} scale=$sc"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } catch (t: Throwable) {
-                        Logx.e("迷你恢复套用记忆失败", t)
-                    }
-                    r
-                })
-        }.onFailure { Logx.e("挂 getRestoredBounds 失败", it) }
+        // ★ 2026-12-11：迷你/贴边态点回来时"恢复到记忆位置"已随记忆功能一并删除，
+        //   改回 MIUI 自己的 getRestoredBounds（系统原生恢复矩形）。
 
         // 按钮行建好后追加比例行
         m.hookMethod(cl, Constants.CLS_CAPTION_CONTAINER, "initButtonAndBg",
@@ -1858,8 +1598,7 @@ object Hooks {
                     val info = field(owner, "mRunningTaskInfo")
                     val pkg = info?.let { taskPkg(it) }
                     if (ctx != null && pkg != null) {
-                        Bounds.putOrientation(ctx, pkg, Bounds.screenKeyFor(ctx, (field(info, "displayId") as? Int) ?: -1), wantLandscape)
-                        Logx.always("记住方向 $pkg = ${if (wantLandscape) "横屏" else "竖屏"}（原生旋转）")
+                        Logx.always("原生旋转 $pkg = ${if (wantLandscape) "横屏" else "竖屏"}（不再记录方向，记忆功能已删除）")
                     }
                 }
                 closeMenu(owner)
@@ -1884,7 +1623,8 @@ object Hooks {
             val pkg = taskPkg(info) ?: return@runCatching
             val screen = Bounds.screenKeyFor(ctx, (field(info, "displayId") as? Int) ?: -1)
             val key = Bounds.key(pkg, screen)
-            Bounds.forget(ctx, pkg, screen)
+            // 记忆已删除 ⇒ "回原始"只需丢掉这一次的比例目标
+            RatioHandoff.clear(ctx)
             pendingTarget.remove(key)
             val at = taskBounds(info) ?: Rect()
             val id = taskId(owner)
@@ -1961,20 +1701,12 @@ object Hooks {
                         "目标比例=${"%.3f".format(ratioFor(picked, landscape))}"
                 )
             }
-            // ★★★ v0.4.48 用户要求：「比例保存，如果需要位置的话，也以左上角这个点的位置作为基准」。
-            //   原来这里是"左右居中 + 上下沿用当前 top"（left 硬算居中），与记忆点无关。
-            //   现在改成：**优先用记忆里的左上角点**当基准；没有记忆时才退回"居中 + 当前 top"。
-            val memoPoint = Bounds.get(ctx, pkg, screenKeyForRatio(ctx, ti))
-            val left = if (memoPoint != null) {
-                memoPoint.left.coerceIn(0, (dm.widthPixels - w).coerceAtLeast(0))
-            } else ((dm.widthPixels - w) / 2).coerceAtLeast(0)
-            val topSeed = memoPoint?.top ?: (real?.top ?: top0)
-            val top = topSeed.coerceIn(top0, (maxH - h).coerceAtLeast(top0))
+            // ★ 2026-12-11：记忆功能已删除 ⇒ 落位基准固定为「水平居中 + 沿用当前 top」，
+            //   不再读"上次记住的左上角点"。
+            val left = ((dm.widthPixels - w) / 2).coerceAtLeast(0)
+            val top = (real?.top ?: top0).coerceIn(top0, (maxH - h).coerceAtLeast(top0))
             val target = Rect(left, top, left + w, top + h)
-            Logx.always(
-                "比例落位: 基准=${if (memoPoint != null) "记忆点(${memoPoint.left},${memoPoint.top})" else "居中+当前top"} " +
-                    "-> $target（尺寸 ${w}x$h）"
-            )
+            Logx.always("比例落位: 居中+当前top -> $target（尺寸 ${w}x$h）")
             val dispId2 = (ti?.let { call(it, "getTaskInfo") }?.let { field(it, "displayId") } as? Int) ?: -1
             val screenKey2 = Bounds.screenKeyFor(ctx, dispId2)
             // ★★★ 2026-10-06 真机对照实验（关键）：
@@ -1991,29 +1723,16 @@ object Hooks {
                 } else 0f
             }.getOrDefault(0f)
             val memoScale = if (curScale > 0f) curScale else 0.66f
-            // ★★★ v0.4.48：尺寸不再进记忆 ⇒ 只落**左上角点**（+ 比例）。
-            //   `target` 的尺寸只在本次重开时用作 pendingTarget（见下），不写入长期记忆；
-            //   下次开窗时位置取这个点、尺寸由当时的比例/MIUI 决定。
-            Bounds.putPoint(ctx, pkg, screenKey2, target.left, target.top, memoScale)
-            // ★★★ v0.4.53：**同时记下方向** —— 这是"切成横屏后被系统拉回竖屏"的修复。
-            //   去掉尺寸记忆后，方向没有别的载体（`memoScale` 是缩放比，不含方向），
-            //   所以必须显式记一位，恢复端才知道要把宽高对调。
-            Bounds.putOrientation(ctx, pkg, screenKey2, w > h)
+            // ★ 2026-12-11：不再写"记忆"，改为把这次的目标投递给**下一次建窗**
+            //   （跨进程：SystemUI 登记 → system_server 的 getFreeformRect 读取；30s 内有效）。
+            RatioHandoff.put(ctx, pkg, screenKey2, target, w > h)
             Logx.always(
-                "比例调整($why): ${real ?: "无小窗"} -> 记忆点 ${target.left},${target.top} scale=$memoScale" +
-                    " 方向=${if (w > h) "横" else "竖"}（比例 ${"%.3f".format(ratio)}，本次目标 $target），随后关闭并重开小窗"
+                "比例调整($why): ${real ?: "无小窗"} -> 目标 $target（scale=$memoScale 方向=" +
+                    "${if (w > h) "横" else "竖"} 比例 ${"%.3f".format(ratio)}），随后关闭并重开小窗"
             )
             // 记下「这个尺寸是我们刚指定的」，短时间内不要让记录链路用旧 bounds 覆盖它
             val memoKey = Bounds.key(pkg, Bounds.screenKey(ctx))
             pendingTarget[memoKey] = PendingTarget(target, android.os.SystemClock.elapsedRealtime())
-            // 关闭→重开期间屏蔽记录；重开稳定后再按真实结果写一次（下面 3.5s 后解除并记录）
-            suppressRecord[memoKey] = android.os.SystemClock.elapsedRealtime() + 10_000
-            // ★★★ v0.4.53：**把这次操作也登记成"用户意图"**，让对账在随后一段时间内让位。
-            //   真机取证（02:24:09）：用户点了横屏按钮、窗口已横过来，8s 后 `userOpenUntil` 过期，
-            //   对账立刻以"左上角点不一致"为由关窗重开，并用竖屏尺寸把它顶回竖屏。
-            //   比例/横竖屏是**用户的显式操作**，理应和对账冲突时优先。
-            userOpenUntil[pkg] = android.os.SystemClock.elapsedRealtime() + 20_000
-            Logx.always("比例调整: 已登记用户意图，20s 内对账不干预（pkg=$pkg）")
             // ★ 2026-10-05 用户反馈"点比例后等很久才出新小窗"：这里的 1800ms 等待是元凶
             //   （注释自己都写着"不用再原地等 1.8s"）。记忆读侧缓存已是 300ms，
             //   改为 **立即** 走"关闭→重开"，只保留 close 之后必要的 350ms 稳定窗。
@@ -2066,10 +1785,6 @@ object Hooks {
                     )
                     // 重开稳定后：解除屏蔽并把**真实结果**记一次（保证记忆=用户看到的尺寸位置）
                     Handler(Looper.getMainLooper()).postDelayed({
-                        runCatching {
-                            suppressRecord.remove(memoKey)
-                            record(decoration, "afterRatioReopen")
-                        }
                     }, if (closed) 1_500 else 1_200)
                 }
             }, 120)
@@ -2083,46 +1798,11 @@ object Hooks {
 
     private val pendingTarget = ConcurrentHashMap<String, PendingTarget>()
 
-    /**
-     * 关闭→重开期间的记录屏蔽（key → 截止时刻）。
-     * 真机问题：关小窗的那一瞬间 MIUI 会把任务摆成全屏，记录链路会把这份"全屏"写进记忆，
-     * 于是「尺寸/位置记忆」被污染（日志：`关闭时兜底记录 bounds=Rect(0,0-1672,2364)` 之后
-     * 又出现 `记住 … = 0,692,1672,2364`）。
-     */
-    private val suppressRecord = ConcurrentHashMap<String, Long>()
-
     /** 诊断：每个（重载签名|包名）被调了几次 —— 只打前 6 次，用来确认"哪条打开路径走进来了"。 */
     private val ffrHits = ConcurrentHashMap<String, Int>()
 
-    /**
-     * 最近一次见到的**小窗应用包名**。
-     * `MultiTaskingSizeLevel#getDestBoundsAndScale(Rect)` 的参数只有 Rect、不带包名，
-     * 所以在这里记住"当前小窗是谁"，供尺寸档位替换时取记忆用。
-     */
+    /** 最近一次见到的**小窗应用包名**（诊断日志用）。 */
     @Volatile private var lastFreeformPkg: String? = null
-    /** 诊断：每个 task 做过几次"记忆 vs 实际左上角"核对（前 3 次）。 */
-    /**
-     * "正在关闭→重开对齐"的任务：taskId → 冷却到的时刻（elapsedRealtime）。
-     *
-     * ★★★ v0.4.42 真机根因：**旋转后有 3 条路都想纠正几何**——`maybeReapplyOnConfigChange` 的 3s 延迟套用、
-     * relayout 里的"对账"、以及重开自身的重试；每条都会"关窗→重开"，于是用户看到窗口连关带开好几次。
-     * 实测（v0.4.41，12:34 旋转窗口）：`关闭→重开到` ×3、`已按 MIUI 自己的方式关闭` ×3、`未重开小窗，重试` ×3。
-     * ⇒ 这里做**串行化**：同一任务在冷却期内只允许做一次关窗重开，其余路径让位（只记一行 skip）。
-     */
-    private val aligningUntil = ConcurrentHashMap<Int, Long>()
-
-    /**
-     * ★★★ v0.4.45 **用户主动开窗**的豁免窗口：包名 → 截止时刻（elapsedRealtime）。
-     *
-     * 用户从**侧边栏 / 桌面图标**打开小窗时，MIUI 走自己的建窗流程（`startSidebarLaunchFreeform`），
-     * 已经把记忆的位置+尺寸+比例正确套用（真机取证 22:48:28.680
-     * `窗口布局: task=4167 mode=5 bounds=Rect(1092,140-1910,1513)` == 记忆值）。
-     * 此时模块的「开窗后对账」**必须让位**：它一旦判"不一致"就会 `closeFreeformViaMiui` +
-     * 重开，用户看到的就是「黑屏 → 被关掉 → 再打开」。
-     * 用户口径（2026-10-15）：「直接打开小窗，通过记忆的位置和尺寸、还有比例去打开」——
-     * 即一次到位，不许模块事后折腾。
-     */
-    private val userOpenUntil = ConcurrentHashMap<String, Long>()
 
     /**
      * ★★★ v0.4.65 真机取证（03:51:27）：
@@ -2147,24 +1827,6 @@ object Hooks {
 
     private fun inSelfRelaunch(id: Int): Boolean =
         (selfRelaunchUntil[id] ?: 0L) > android.os.SystemClock.elapsedRealtime()
-
-    /**
-     * ★★★ v0.4.50：**开窗安定期** —— 任务刚进 freeform 的时刻（taskId → elapsedRealtime）。
-     *
-     * 用户反馈：「很多小程序第一次打开的时候都会黑屏，然后关闭」。
-     * 根因是对账在窗口**还没安定**（bounds 仍是 MIUI 默认值）时就判定"点不一致"并关窗重开。
-     * 这里记录"首次见到该任务处于 freeform"的时刻，[SETTLE_MS] 之内只观察不纠正，
-     * 让 MIUI 有机会把我们给的矩形真正落上去。
-     */
-    private val openedAt = ConcurrentHashMap<Int, Long>()
-
-    /** 开窗安定期：MIUI 从建窗到应用我们的矩形，真机实测需要 1~2s，取 2500ms 留余量。 */
-    private const val SETTLE_MS = 2500L
-
-    /** 最近一次"检测到旋转/换屏"的时刻（WCT 探针只在它之后 8s 内记录，避免刷屏）。 */
-    @Volatile private var lastConfigChangeAt = 0L
-
-    private val memChecked = ConcurrentHashMap<Int, Int>()
 
     /** 全屏里点比例：直接用 MIUI 自己的「全屏→小窗」入口开小窗，打开时会套用刚写下的记忆。 */
     private fun openAsFreeform(decoration: Any, id: Int) {
@@ -2500,25 +2162,12 @@ object Hooks {
             runCatching { hiddenViews.toList().forEach { (it as? android.view.View)?.invalidate() } }
         }, 1500)
     }
-    /**
-     * 手势结束时间戳。抬手回调里 MIUI 的 taskInfo 还是**旧 bounds**（新 bounds 由
-     * WindowContainerTransaction 异步应用，实测 `up=旧值 变化=false`），
-     * 所以要等随后的装饰布局再落盘：手势信号 + 布局信号一起用。
-     */
-    private val gestureEndedAt = WeakHashMap<Any, Long>()
-
-    /** 最近一次「真实手指按在这个窗口装饰上」的时间（handleDownEvent）。记录端用它挡住系统过渡态。 */
-    private val gestureTouchedAt = WeakHashMap<Any, Long>()
 
     /** 装饰视图 → 装饰对象。触摸 hook 拿到的是 View，需要反查任务与 TaskOrganizer。 */
     private val decorByView = WeakHashMap<View, Any>()
 
     /** 手势按下时的 bounds：抬起时只有真的变了才算用户调整（点一下不算）。 */
     private val gestureDownBounds = WeakHashMap<Any, Rect>()
-    /** 上次见到的“配置键”（displayId:orientation）。用来检测旋转/内外屏切换。按 taskId 索引，避免换屏时装饰实例重建导致漏触发。 */
-    private val lastConfigKey = ConcurrentHashMap<Int, String>()
-    /** 已经为哪个配置键排程过套用，避免同一个配置变更重复触发。 */
-    private val appliedForConfig = ConcurrentHashMap<Int, String>()
 
     private fun currentBounds(decoration: Any): Rect? =
         field(decoration, "mRunningTaskInfo")?.let { taskBounds(it) }
@@ -2537,99 +2186,6 @@ object Hooks {
      * - 同一配置键只排程一次（appliedForConfig）；
      * - 套用延迟 350ms，等 MIUI 把旋转/换屏后的布局安定下来，否则会被它的最终布局覆盖。
      */
-    private fun maybeReapplyOnConfigChange(ctrl: Any, info: Any?) {
-        val ti = info ?: return
-        if (taskWindowingMode(ti) != MODE_FREEFORM) return
-        val id = taskId(ctrl)
-        if (id < 0) return
-        val dispId = (field(ti, "displayId") as? Int) ?: -1
-        val ctx = AppCtx.get() ?: return
-        val orientation = ctx.resources.configuration.orientation
-        val configKey = "$dispId:$orientation"
-        val prev = lastConfigKey[id]
-        if (prev == null) { lastConfigKey[id] = configKey; return }
-        if (prev == configKey) { lastConfigKey[id] = configKey; return }
-        lastConfigKey[id] = configKey
-        lastConfigChangeAt = android.os.SystemClock.elapsedRealtime()
-        // ★★★ v0.4.67 真机取证（03:57 连环重开）：**打破自激循环**。
-        //   日志显示模块自己「关闭→重开」会再次触发本回调 ⇒ 又排一次「延迟套用」⇒ 又关闭重开：
-        //     03:57:28 关闭→重开 → 03:57:37 配置变更(0:1->0:2) → 03:57:40 又关闭→重开
-        //     → 03:57:44 配置变更(0:2->0:1) → 03:57:47 第三次关闭→重开 → 03:57:54 三次失败退纯 startActivity
-        //   表现就是用户说的「旋转后过一会儿小窗消失再重开」。
-        //   ⇒ 模块自发起重开期间（[inSelfRelaunch]）收到的配置变更**不再排程套用**，
-        //     从根上断掉"重开→配置变更→再重开"的死循环。
-        if (inSelfRelaunch(id)) {
-            Logx.always("配置变更: task=$id 处于模块自发起重开中 ⇒ 不再排程套用（避免自激循环）")
-            return
-        }
-        // ★★ 2026-10-06：配置变更（旋转/换屏）时**重置对账计数**。
-        //   对账路径只允许每个窗口纠正一次（nth == 1），第一次旋转纠正过之后
-        //   再旋转就不再纠了（真机：转回竖屏又变回 1170x1870 ✗）。
-        //   旋转后 MIUI 会重排窗口 ⇒ 必须让对账重新有机会把记忆套回去。
-        memChecked.remove(id)
-        Logx.always("配置变更: 已重置对账计数 task=$id（旋转后允许重新套记忆）")
-        // ★★★ 2026-10-06 最终修法：旋转后**等 MIUI 彻底安定（3s）**，再由模块主动走一次
-        //   "对账重开"（reopenAtMemory）。理由（真机取证）：
-        //     · 旋转**期间**重开 ⇒ 触发 getActivityOptions 内部重算 ⇒ 形状被改回默认 ✗
-        //     · 旋转**安定后**重开 ⇒ 同一条路会采用我们的矩形（对账多次实测 `核对通过(位置+尺寸)` ✓）
-        //   所以：不在旋转瞬间动手，等 3s 再套。
-        val ctxCfg = AppCtx.get()
-        val pkgCfg = runCatching { taskPkg(ti) }.getOrNull()
-        if (ctxCfg != null && pkgCfg != null) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching {
-                    val memo = Bounds.get(ctxCfg, pkgCfg, Bounds.screenKeyFor(ctxCfg, dispId))
-                        ?: Bounds.getAny(ctxCfg, pkgCfg)
-                    if (memo != null) {
-                        // ★★★ v0.4.48：尺寸不再来自记忆 ⇒ 目标 = **记忆点 + 当前 MIUI 尺寸**。
-                        //   旋转后 MIUI 会给一个新的合屏尺寸，模块只负责把窗口挪回记忆点。
-                        val cur = runCatching { field(ctrl, "mRunningTaskInfo")?.let { taskBounds(it) } }.getOrNull()
-                        val base = cur ?: runCatching {
-                            val dm = ctxCfg.resources.displayMetrics
-                            Rect(0, statusBarHeight(ctxCfg), dm.widthPixels, dm.heightPixels)
-                        }.getOrDefault(Rect(0, 0, 1, 1))
-                        val t = placeInside(
-                            ctxCfg,
-                            Rect(memo.left, memo.top, memo.left + base.width(), memo.top + base.height())
-                        )
-                        // ⛔ 2026-10-06 回退：曾试过 WCT `removeTask` + 全新打开（想复刻用户手动"关掉再打开"），
-                        //   但那会**把用户正在用的窗口直接移除**（真机：移除后小窗消失）—— 违背"不能搞出不可用的窗"
-                        //   的红线，故回退为安全的 `reopenAtMemory`（只关小窗状态，不销毁 task）。
-                        if (cur != null && cur.left == t.left && cur.top == t.top) {
-                            Logx.always("配置变更(延迟套用): 左上角已在记忆点 ${cur.left},${cur.top} ⇒ 跳过（不关窗、不闪）")
-                        } else {
-                            // ★★★ v0.4.76：**不再"关闭→重开"**（用户反馈：旋转会丢小窗）。
-                            //
-                            //   真机取证（04:23:58）：旋转后这里调 reopenAtMemory ⇒ 关窗重开
-                            //     → 04:23:59.052 `mode=5 → mode=1 bounds=Rect(0,0-2364,1672)`
-                            //     ⇒ 窗口被摆成全屏，用户看到的就是"小窗消失/丢失"。
-                            //
-                            //   而且现在**横屏已由 MIUI 原生接口正确处理**（v0.4.75 起），
-                            //   旋转时 MIUI 自己就会把窗口重排好，模块根本不需要关窗。
-                            //   ⇒ 这里只做**非破坏性平移**：把窗口挪回记忆点，尺寸交给 MIUI。
-                            //     挪不动就什么都不做（让 MIUI 自行 relayout），绝不销毁窗口。
-                            //   本 ROM 的小窗控制接口里**没有**"只移动不重建"的公开方法
-                            //   （MiuiFreeformModeControlImpl 只有 fromFullToFreeform / exitFreeformTask 等）。
-                            //   而记忆点会在**小窗下次创建时**通过 `getCustomFreeformRect` 自动套用
-                            //   ⇒ 这里**什么都不做**才是正确且安全的：让 MIUI 自己 relayout，
-                            //     既不会丢窗，也不会闪。
-                            Logx.always(
-                                "配置变更(延迟套用): $pkgCfg 记忆点=${memo.left},${memo.top} " +
-                                    "当前=${cur?.let { "${it.left},${it.top}" } ?: "?"} " +
-                                    "⇒ 交给 MIUI 自行 relayout（不关窗、不重开、不闪）"
-                            )
-                        }
-                    }
-                }
-            }, 3_000)
-        }
-        if (appliedForConfig[id] == configKey) return
-        appliedForConfig[id] = configKey
-        Logx.always("配置变更: $prev -> $configKey，排程套用记忆尺寸（task=$id）")
-        Handler(Looper.getMainLooper()).postDelayed({
-            runCatching { reapplyBoundsFromMemory(ctrl, dispId) }
-        }, 350)
-    }
 
     /**
      * 旋转 / 内外屏切换后把记忆尺寸套回去。
@@ -2651,48 +2207,6 @@ object Hooks {
      *   ② **关闭 → MIUI 官方接口重开**：bounds/scale/装饰/触摸区由 MIUI 一次建好，不存在白边与错位；
      *   ③ 关窗没成功也给足安定时间（`closed=false` 时 700ms），再**复核**；不一致就再套一次（最多一次）。
      */
-    private fun reapplyBoundsFromMemory(ctrl: Any, dispId: Int, isRetry: Boolean = false) {
-        runCatching {
-            val info = field(ctrl, "mRunningTaskInfo") ?: return@runCatching
-            if (taskWindowingMode(info) != MODE_FREEFORM) return@runCatching
-            if (field(info, "isVisible") as? Boolean != true) return@runCatching
-            // 用户刚在拖动/缩放（旋转/换屏时一般不在拖）：让位给用户手势
-            val sinceGesture = android.os.SystemClock.elapsedRealtime() - (gestureEndedAt[ctrl] ?: 0)
-            if (sinceGesture < 2500) {
-                Logx.once("cfg-gesture-" + taskId(ctrl), "配置套用跳过：刚手势结束（task=${taskId(ctrl)}）")
-                return@runCatching
-            }
-            val ctx = AppCtx.get() ?: return@runCatching
-            val pkg = taskPkg(info) ?: return@runCatching
-            val screen = Bounds.screenKeyFor(ctx, dispId)
-            // 当前屏有记忆用当前屏；没有则拿其它屏记忆等比缩过来（首次换屏/折叠也保形状）
-            val memo = Bounds.get(ctx, pkg, screen) ?: Bounds.getAny(ctx, pkg) ?: return@runCatching
-            val dm = ctx.resources.displayMetrics
-            val area = Rect(0, statusBarHeight(ctx), dm.widthPixels, dm.heightPixels)
-            // ★★★ 2026-10-06 收敛结论（用户提问点破 + 三轮真机否掉两条自创路）：
-            //   用户手动关闭再打开能按记忆比例恢复，是因为走了 MIUI 自己的建窗流程、会问我们的钩子；
-            //   而模块自创的两条路都不行：
-            //     · `relaunchViaMiuiApi` 只带左上角（尺寸由 MIUI 定）⇒ 比例被切回原始；
-            //     · WCT（setBounds/scale）被用户直接否掉：白边 + 装饰错位，完全不可用；
-            //     · `reopenFreeform`（switchFullscreenToFreeform）要求 MIUI Transitions 自己的 Handler，
-            //       从钩子线程投递必抛 `IllegalStateException: must be called on Handler` 并反复重试。
-            //   ⇒ 旋转/换屏就用**与三点菜单比例按钮、位置对齐完全相同**的那条路：`reopenAtMemory`
-            //     （登记 pendingTarget ⇒ 建窗钩子优先用它 + 屏蔽记录 + 关闭 + MIUI 官方接口重开）。
-            //     这条路真机已验证装饰/触摸区一致（无白边、无错位）。
-            // ★★★ 2026-10-06 真机调用栈实锤（用户要求"确认为什么旋转会形变，去 hook 这个地方"）：
-            //   旋转后那次"算出 1170x1870"的 getCustomFreeformRect 调用，栈是
-            //     MiuiMultiWindowUtils.getActivityOptions <- Hooks.relaunchViaMiuiApi <- reapplyBoundsFromMemory
-            //   ⇒ **形变是模块自己的"重开"造成的**（getActivityOptions 内部重算了一遍矩形，
-            //     我们返回的正方被它自己的算法覆盖）。
-            //   ⇒ 现在旋转**什么都不做**：只记日志，让 MIUI 自己 relayout。
-            //     若 MIUI 的 relayout 保留现存 bounds，比例就能天然保住（这正是用户说的"旋转不该关窗重开"）。
-            val target = Bounds.clampKeepRatio(memo, area)
-            Logx.always(
-                "配置变更(不重开): pkg=$pkg screen=$screen 记忆=$memo 期望=$target " +
-                    "（只记日志，让 MIUI 自己 relayout —— 重开会触发 getActivityOptions 把比例改回默认）"
-            )
-        }.onFailure { Logx.e("配置套用失败", it) }
-    }
 
     /**
      * 把"没走建窗钩子"的小窗补到记忆位置（旋转后重排、开窗没套用记忆时都由它收口）。
@@ -2717,114 +2231,8 @@ object Hooks {
      *     （任务是否真的回到 freeform，而不是"调用没抛异常"）→ 最多重试 3 次
      *     → 仍失败退"纯 startActivity"，至少不让用户的小窗凭空消失。
      */
-    private fun reopenAtMemory(ctrl: Any, target: Rect) = runCatching {
-        val id = taskId(ctrl)
-        val now = android.os.SystemClock.elapsedRealtime()
-        if ((aligningUntil[id] ?: 0L) > now) {
-            Logx.once("align-busy-$id", "对齐跳过：task=$id 正在关窗重开对齐中，不叠第二次（剩余 ${(aligningUntil[id] ?: 0L) - now}ms）")
-            return@runCatching
-        }
-        aligningUntil[id] = now + 6_000
-        val ctx = AppCtx.get()
-        val info = field(ctrl, "mRunningTaskInfo")
-        val pkg = info?.let { taskPkg(it) }
-        val key = if (ctx != null && pkg != null) Bounds.key(pkg, Bounds.screenKey(ctx)) else null
-        if (key != null) {
-            // ★ 把"这次要用的 rect"登记成 pendingTarget —— 重开时建窗钩子优先用它
-            //   （与三点菜单切比例同一机制），否则重开又拿到旧记忆值，白关一次窗。
-            //
-            // ★★★ v0.4.53 修复「横屏又变回竖屏」的**第二处**根因：
-            //   `target` 是调用方按"当前 MIUI 尺寸"拼出来的（对账/配置变更那两条路都是），
-            //   而横屏状态下 MIUI 给的仍可能是竖屏尺寸 ⇒ 这里把**竖屏尺寸**登记成 pendingTarget，
-            //   重开时建窗钩子优先用它 ⇒ 刚转好的横屏被自己的重开顶回竖屏。
-            //   真机取证（02:24:09）：`左上角点不一致 ... ⇒ 按记忆点重开（尺寸保持 1170x1870）`
-            //   紧接着 `套用比例目标 -> Rect(0,162-1170,2032)`（1170x1870 竖屏）。
-            //
-            //   修法：登记前**按记忆里的方向校正宽高**，让"重开"不改变用户已选的方向。
-            val memoDir = if (ctx != null && pkg != null) {
-                Bounds.getOrientation(ctx, pkg, Bounds.screenKey(ctx))
-            } else null
-            var t = Rect(target)
-            if (memoDir != null && memoDir != (t.width() > t.height())) {
-                t = Rect(t.left, t.top, t.left + t.height(), t.top + t.width())
-                t = placeInside(ctx, t)
-                Logx.always("对齐: 重开目标已按记忆方向(横=${memoDir})校正 -> $t")
-            }
-            pendingTarget[key] = PendingTarget(t, android.os.SystemClock.elapsedRealtime())
-            // 关闭→重开期间屏蔽记录（否则 MIUI 摆成全屏那一下会被写进记忆）
-            suppressRecord[key] = android.os.SystemClock.elapsedRealtime() + 12_000
-            // 后面真正重开时也用校正后的矩形
-            @Suppress("NAME_SHADOWING") val target = t
-            Logx.always("位置/尺寸对齐: 关闭→重开到 $target（task=$id）")
-            // ★ v0.4.65 修正：这条「配置变更(延迟套用)」路径原来**没有**登记自发起重开，
-            //   所以关窗后 MIUI 摆成全屏那一刻被 userClosed 当成"用户关掉了"（真机 03:54:28/38 两次）。
-            markSelfRelaunch(id)
-            val closed = closeFreeformViaMiui(ctrl)
-            relaunchChain(ctrl, id, target, closed)
-            if (key != null) {
-                Handler(Looper.getMainLooper()).postDelayed({
-                    runCatching { suppressRecord.remove(key) }
-                }, 6_000)
-            }
-            return@runCatching
-        }
-        Logx.always("位置/尺寸对齐: 关闭→重开到 $target（task=$id）")
-        markSelfRelaunch(id)
-        val closed = closeFreeformViaMiui(ctrl)
-        relaunchChain(ctrl, id, target, closed)
-        if (key != null) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching { suppressRecord.remove(key) }
-            }, 6_000)
-        }
-    }.onFailure { Logx.e("位置/尺寸对齐失败", it) }
 
     /** 关闭后按 [target] 重开的公共链路（带用户关窗尊重 + 核验重试）。 */
-    private fun relaunchChain(ctrl: Any, id: Int, target: Rect, closed: Boolean) {
-        fun relaunchOnce(attempt: Int) {
-            // ★★★ v0.4.45 用户口径：「我在开窗过程中关掉小窗，它不许再强行打开」。
-            //   重试链原来只问"是不是 freeform"，**不问"这个窗还在不在"** —— 用户在
-            //   close 之后（或重试间隙）手动关掉窗口，重试仍会把应用重新拉起来 ⇒ 强行弹窗。
-            //   这里加前置判定：任务一旦消失 / 不再是小窗 / 已被用户关掉，立即停止重开。
-            if (userClosed(ctrl, id)) {
-                Logx.always("对齐: task=$id 已被用户关掉（非 freeform 或任务已消失）⇒ 停止重开，尊重用户意图")
-                return
-            }
-            if (!relaunchViaMiuiApi(ctrl, id, target)) {
-                Logx.e("对齐: 官方接口抛错（第 $attempt 次）⇒ 退纯 startActivity")
-                if (!relaunchPlainNoOptions(ctrl, id)) Logx.e("对齐: 纯 startActivity 也失败（窗口可能已消失）")
-                return
-            }
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching {
-                    // 用户在这 2s 核验窗内关掉了小窗 ⇒ 不再重试，绝不强行拉起来
-                    if (userClosed(ctrl, id)) {
-                        Logx.always("对齐: task=$id 在核验期间被用户关掉 ⇒ 不再重开（尊重用户意图）")
-                        return@runCatching
-                    }
-                    val now = field(ctrl, "mRunningTaskInfo")
-                    val ff = now != null && taskWindowingMode(now) == MODE_FREEFORM
-                    when {
-                        ff -> {
-                            Logx.always(
-                                "对齐: 官方接口已重开小窗（第 $attempt 次核验通过）实际=${taskBounds(now)}"
-                            )
-                            runCatching { FreeformExtra.saveFreeformGeometry(ctrl, "对账重开") }
-                        }
-                        attempt < 3 -> {
-                            Logx.e("对齐: 第 $attempt 次未重开小窗，重试")
-                            relaunchOnce(attempt + 1)
-                        }
-                        else -> {
-                            Logx.e("对齐: 三次都没重开，退纯 startActivity（避免窗口消失）")
-                            relaunchPlainNoOptions(ctrl, id)
-                        }
-                    }
-                }
-            }, 2_000)
-        }
-        Handler(Looper.getMainLooper()).postDelayed({ relaunchOnce(1) }, if (closed) 350 else 700)
-    }
 
     /**
      * 判定"用户已经把这个小窗关掉了"——用于**尊重用户意图**，不再强行重开。
@@ -2961,7 +2369,6 @@ object Hooks {
         m.hookMethod(cl, Constants.CLS_DECOR_CONTROLLER, "handleDownEvent", null,
             XposedInterface.Hooker { chain ->
                 markDecorTouched()
-                gestureTouchedAt[chain.thisObject] = android.os.SystemClock.elapsedRealtime()
                 val r = chain.proceed()
                 currentBounds(chain.thisObject)?.let {
                     gestureDownBounds[chain.thisObject] = Rect(it)
@@ -2979,7 +2386,6 @@ object Hooks {
                     "gup-" + taskId(ctrl),
                     "手势抬起: task=${taskId(ctrl)} down=$before up=$now 变化=${before != now}（新 bounds 稍后由布局带回）"
                 )
-                gestureEndedAt[ctrl] = android.os.SystemClock.elapsedRealtime()
                 // 移动手势结束也可能把比例弹回（MIUI 内部两份状态），稍后核对一次
                 r
             })
@@ -2988,17 +2394,10 @@ object Hooks {
             XposedInterface.Hooker { chain ->
                 val r = chain.proceed()
                 val ctrl = chain.thisObject
-                gestureEndedAt[ctrl] = android.os.SystemClock.elapsedRealtime()
-                record(ctrl, "resizeEnd")
                 // ★ v0.4.61：用户手动调完尺寸/位置 —— 这正是 MIUI 期望"保存几何"的时机
                 //   （它自己在 changeMask & 0x2000 时调 Task.infiniteResizeFinish）。
                 //   模块接管了部分几何流程，所以这里主动补一次，保证 MIUI 存储里始终有正确值。
                 runCatching { FreeformExtra.saveFreeformGeometry(ctrl, "resizeEnd") }
-                // 缩放的新 bounds 是回调之后异步应用的（真机实测：回调时刻读到的仍是旧尺寸 1170x1870），
-                // 所以 700ms 后再补采一次，拿到的才是用户拖出来的尺寸。
-                Handler(Looper.getMainLooper()).postDelayed({
-                    runCatching { record(ctrl, "resizeEndDelayed") }
-                }, 700)
                 r
             })
         // 每次 relayout：拖动结束 → 落盘位置与尺寸（一对 (bounds, scale)）；
@@ -3010,130 +2409,9 @@ object Hooks {
                     val ctrl = chain.thisObject
                     val info = field(ctrl, "mRunningTaskInfo")
                     // 旋转 / 内外屏切换：现存小窗 relayout 而非重开，不会走 getFreeformRect 恢复记忆
-                    runCatching { maybeReapplyOnConfigChange(ctrl, info) }
                     val freeform = info != null && taskWindowingMode(info) == MODE_FREEFORM
                     val visible = info?.let { field(it, "isVisible") as? Boolean } == true
-                    // 窗口关掉/退出小窗后清掉对账计数：否则同一个 task 复用（关→开还是同一个 taskId）
-                    // 时 3 次用满就永久不再对账，自动纠偏会**静默失效**（本轮调试就是这样被坑的）。
-                    if (!freeform || !visible) memChecked.remove(taskId(ctrl))
-                    // ★ v0.4.50：记录"首次见到该任务进 freeform"的时刻（= 开窗时刻），
-                    //   供对账判断是否还在安定期；任务退出 freeform 时清掉，下次再开重新计时。
-                    val tidHere = taskId(ctrl)
-                    if (freeform && visible) {
-                        openedAt.putIfAbsent(tidHere, android.os.SystemClock.elapsedRealtime())
-                    } else {
-                        openedAt.remove(tidHere)
-                    }
-
-                    // ★ 开窗后对账（用户要求：**左上角必须一致 + 尺寸按记忆新建**）：
-                    //   记忆里存的是「可视矩形 ÷ 记录时 scale」。这里统一到**可视空间**比较：
-                    //   不一致（位置或尺寸任一不对）就按 `可视 ÷ 当前 scale` 反算 rect，关闭→官方接口重开一次。
-                    //   MIUI 自己的 scale 一直由 MIUI 决定（模块从不写），所以这条不会拆坏装饰。
-                    if (freeform && visible) {
-                        val id = taskId(ctrl)
-                        val nth = memChecked.merge(id, 1, Int::plus) ?: 1
-                        // ★★★ v0.4.50 用户反馈（关键回归）：「很多小程序第一次打开的时候都会黑屏，
-                        //   然后关闭」。
-                        //   真机取证（01:21:24，coolapk）：
-                        //     24.354 窗口布局 mode=5 bounds=Rect(392,441-1280,2019)   ← 刚打开（MIUI 默认位）
-                        //     24.360 左上角点不一致: 记忆点=502,261 实际=392,441 ⇒ 按记忆点重开
-                        //     24.393 比例调整: 已按 MIUI 自己的方式关闭当前小窗     ← 刚开的窗被关掉
-                        //   ⇒ 用户看到的就是「黑屏 → 窗口消失 → 再出现」。
-                        //
-                        //   根因：**对账在窗口"刚创建、还没安定"时就动手**。
-                        //   窗口从创建到 MIUI 把我们给的矩形真正落上去，有 1~2s 的过渡期
-                        //   （applyWct → relayout → 动画），期间 bounds 还是 MIUI 的默认值。
-                        //   在这个窗口里比"点是否一致"必然不一致 ⇒ 必然关窗重开 ⇒ 必然黑屏。
-                        //
-                        //   修法：给**新任务**一个"安定期"（见 [openedAt]），期内只观察、不纠正；
-                        //   过了安定期若仍不一致，才做一次纠正（那时确实是真不一致）。
-                        val sinceOpen = android.os.SystemClock.elapsedRealtime() - (openedAt[id] ?: 0L)
-                        val settling = sinceOpen < SETTLE_MS
-                        if (settling) {
-                            Logx.once(
-                                "settling-$id",
-                                "对账跳过: task=$id 开窗安定期中（${sinceOpen}ms < ${SETTLE_MS}ms），不关窗"
-                            )
-                        }
-                        if (nth <= 3 && !settling) runCatching {
-                            val ctx = AppCtx.get()
-                            val pkg = taskPkg(info)
-                            val dispId = (field(info, "displayId") as? Int) ?: -1
-                            val screen = Bounds.screenKeyFor(ctx, dispId)
-                            val memo = if (ctx != null && pkg != null) Bounds.get(ctx, pkg, screen) else null
-                            val realNow = taskBounds(info)
-                            if (pkg == null) {
-                                Logx.always("核对: task=$id 取不到包名")
-                            } else if (memo == null) {
-                                Logx.always("核对: task=$id pkg=$pkg 该屏无记忆，实际=$realNow")
-                            } else if (realNow != null) {
-                                // ★★★ v0.4.48（用户要求：去除尺寸记忆，只记左上角点）：
-                                //   对账**只比左上角点**，不再比尺寸 ——
-                                //   尺寸已不属于记忆的内容，比它等于拿"别人的东西"判自己不合格。
-                                //   历史教训正是如此：v0.4.41~v0.4.46 反复因为"尺寸不同"就关窗重开，
-                                //   造成「黑屏→被关掉→再打开」。现在尺寸不同属于正常（MIUI 自己定），
-                                //   只有**位置**对不上才需要纠正。
-                                val samePos = memo.left == realNow.left && memo.top == realNow.top
-                                if (samePos) {
-                                    Logx.always("核对通过(左上角点): task=$id pkg=$pkg 点=${realNow.left},${realNow.top}（尺寸 ${realNow.width()}x${realNow.height()} 不参与对账）")
-                                } else if (nth == 1) {
-                                    val busy = (aligningUntil[id] ?: 0L) >
-                                        android.os.SystemClock.elapsedRealtime()
-                                    // ★★★ v0.4.45：**用户主动开窗**（侧边栏/图标）刚开出来的小窗，
-                                    //   一律不对账、不关窗 —— 记忆已在建窗时正确套用（真机取证），
-                                    //   这里再动一次就是用户看到的「黑屏→被关掉→再打开」。
-                                    val userOpen = (userOpenUntil[pkg] ?: 0L) >
-                                        android.os.SystemClock.elapsedRealtime()
-                                    // ★★★ v0.4.77 真机取证（04:27:35）：
-                                    //     04:27:35.895  配置变更: 已重置对账计数 task=4448（旋转后…）
-                                    //     04:27:35.898  左上角点不一致: 记忆点=43,404 实际=1394,217 ⇒ 按记忆点重开
-                                    //     04:27:35.898  位置/尺寸对齐: 关闭→重开到 Rect(43,404-1213,2274)
-                                    //     04:27:36.474  task=4448 mode=1 bounds=Rect(0,0-2364,1672)  ← 变全屏
-                                    //   ⇒ **旋转后 MIUI 重排窗口，左上角点自然与记忆点不同**，
-                                    //     对账把这当成"位置不对"⇒ 关窗重开 ⇒ 中途被摆成全屏
-                                    //     ⇒ 用户看到「旋转时小窗概率性重启/丢失」。
-                                    //   旋转是**系统的正常重排**，不是用户把窗挪走了 ⇒ 必须豁免对账。
-                                    val justRotated = (android.os.SystemClock.elapsedRealtime() - lastConfigChangeAt) < 8_000
-                                    if (justRotated) {
-                                        Logx.once(
-                                            "rec-rotate-$id",
-                                            "对账跳过：task=$id 刚经历配置变更/旋转（${android.os.SystemClock.elapsedRealtime() - lastConfigChangeAt}ms 前），" +
-                                                "左上角差异是 MIUI 正常重排 ⇒ 不关窗重开（实际=$realNow）"
-                                        )
-                                    } else if (busy) {
-                                        Logx.once("rec-align-busy-$id", "对账跳过：task=$id 正在关窗重开对齐中（不叠第二次）")
-                                    } else if (userOpen) {
-                                        Logx.once(
-                                            "rec-align-useropen-$id",
-                                            "对账跳过：task=$id pkg=$pkg 是用户主动开窗（侧边栏/图标），" +
-                                                "记忆已正确套用 ⇒ 不关窗重开（实际=$realNow）"
-                                        )
-                                    } else {
-                                        // 只按**记忆点 + 当前 MIUI 尺寸**重开（不带任何尺寸主张）
-                                        val target = Rect(
-                                            memo.left, memo.top,
-                                            memo.left + realNow.width(), memo.top + realNow.height()
-                                        )
-                                        Logx.e(
-                                            "左上角点不一致: task=$id pkg=$pkg 记忆点=${memo.left},${memo.top} " +
-                                                "实际=${realNow.left},${realNow.top} ⇒ 按记忆点重开（尺寸保持 ${realNow.width()}x${realNow.height()}）"
-                                        )
-                                        reopenAtMemory(ctrl, target)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 拖动（移动位置）落盘：手势结束后 MIUI 通过 onTaskInfoChanged 带来新 bounds。
-                    // 与缩放共用 record()，保证写进去的永远是一对 (bounds, scale)。
-                    val endedAt = gestureEndedAt[ctrl]
-                    if (freeform && visible && endedAt != null &&
-                        android.os.SystemClock.elapsedRealtime() - endedAt in 0..3000 && !isMiniOrPinned(ctrl)
-                    ) {
-                        gestureEndedAt.remove(ctrl)
-                        record(ctrl, "gestureMove")
-                    }
+                    // ★ 2026-12-11：记忆已删除 ⇒ relayout 里不再做任何"落盘/对账"。
                 } catch (t: Throwable) {
                     Logx.e("relayout 记录失败", t)
                 }
@@ -3141,228 +2419,7 @@ object Hooks {
             })
     }
 
-    /**
-     * 记录一次「用户调整结果」——**先做稳定性判定，两次读数一致才落盘**。
-     *
-     * ⚠️ 2026-10-01 真机 bug（用户实测）："每开关一次小窗，窗口就往屏幕右下漂一点"。
-     * 根因：关闭/重开的那一刻 MIUI 会把任务摆成**过渡态**（越界/偏移的 rect，日志实测
-     * `真实=Rect(671,660-1841,2530)`），旧代码把这份过渡值**原样**写进记忆 ⇒ 下次开窗就从
-     * 更右下的位置开始，一轮一轮累积成"不断往右下移动"。
-     * 现在：读一次快照 → 350ms 后再读一次，两次 (bounds, scale) 完全一致才写；
-     * 窗口已关 / 已不是小窗 / 读数还在变 ⇒ 放弃这一次（宁可不记，也绝不记错）。
-     */
-    private fun record(controller: Any, why: String, attempt: Int = 1) {
-        try {
-            Cfg.reloadThrottled()
-            if (!Cfg.rememberBounds) return
-            // ★ 必须"最近 4 秒内有手指按在这个窗口上"才允许记录。
-            //   真机证据：关窗/重开时 MIUI 自己会走一遍 handleUpEvent→relayout，那时窗口是
-            //   **系统重建后的默认几何**（实测把记忆从用户拖的 94,891,1227,2562 改写成 270,388,1247,1828），
-            //   于是"位置又记不住了"。系统过渡没有真实 DOWN，用 DOWN 时间戳就能挡住。
-            val touched = gestureTouchedAt[controller] ?: 0L
-            if (android.os.SystemClock.elapsedRealtime() - touched > 4000L) {
-                Logx.once("rec-notouch-$why", "记录跳过：最近 4s 内窗口没有真实触摸（$why，判为系统过渡/重建）")
-                return
-            }
-            val a = snapshot(controller, why) ?: return
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching {
-                    val b = snapshot(controller, if (attempt == 1) "$why/复核" else "$why/复核$attempt") ?: return@runCatching
-                    // ★★★ v0.4.80：用**真实几何**判稳（`bounds` 是折叠过的 1×1，比较它恒为真）。
-                    //   同时拒绝畸形尺寸：拖动/重开过程中 MIUI 可能短暂报出极小或越界的值，
-                    //   这种"稳定"是假稳定，落盘会把记忆点写坏（真机：窗口被缩成 1×1 像素）。
-                    val sane = b.real.width() >= MIN_SANE_W && b.real.height() >= MIN_SANE_H
-                    if (!sane) {
-                        if (attempt < 4) {
-                            Logx.once(
-                                "rec-insane-$why",
-                                "记录跳过：几何畸形 ${b.real}（${b.real.width()}x${b.real.height()}" +
-                                    " < ${MIN_SANE_W}x${MIN_SANE_H}），判为过渡态，第 ${attempt + 1} 次重试"
-                            )
-                            record(controller, why, attempt + 1)
-                        } else {
-                            Logx.once(
-                                "rec-insane-final-$why",
-                                "记录放弃：四次读数都是畸形几何 ${b.real}（不落盘，保持旧记忆）"
-                            )
-                        }
-                        return@runCatching
-                    }
-                    if (b.real == a.real && kotlin.math.abs(b.scale - a.scale) <= 0.0001f) {
-                        persist(b.pkg, b.bounds, why, b.scale, b.screen)
-                    } else if (attempt < 4) {
-                        // 还在动（真机实测：350ms 后 scale 仍从 0.66 变到 0.132）⇒ 隔久一点再看，
-                        // 四次都不稳才放弃 —— 只写"两次读数一致"的最终态，绝不写过渡态。
-                        Logx.once(
-                            "rec-retry-$why",
-                            "记录复核$attempt 不稳: ${a.real}@${a.scale} -> ${b.real}@${b.scale}，第 ${attempt + 1} 次重试"
-                        )
-                        record(controller, why, attempt + 1)
-                    } else {
-                        Logx.once(
-                            "rec-unstable-final-$why",
-                            "记录放弃（$why 四次复核都不稳）: ${a.real}@${a.scale} -> ${b.real}@${b.scale}"
-                        )
-                    }
-                }
-            }, 350L * attempt)
-        } catch (t: Throwable) {
-            Logx.e("record 失败", t)
-        }
-    }
 
-    /**
-     * 判定"几何是否可信"的最小尺寸。小于它视为过渡态（拖动/重开中 MIUI 会短暂报出极小值）。
-     * 取 100px：正常小窗最小也有几百像素，100 已足够宽松，不会误伤真实的极小窗。
-     */
-    private val MIN_SANE_W get() = 100
-    private val MIN_SANE_H get() = 100
-
-    /** 一次读数快照（小窗 + 可见 + 非迷你/贴边 + 包名 + bounds + scale + 屏幕键）。 */
-    private class Snap(
-        val pkg: String,
-        /** 进记忆的形态：只有左上角点（1×1，按用户"只记点"的要求）。 */
-        val bounds: Rect,
-        val scale: Float,
-        val screen: String,
-        /**
-         * ★★★ v0.4.80 真实几何（**不折叠**）—— 仅用于 record 的一致性校验。
-         *
-         * 为什么必须有它：`bounds` 被折叠成 1×1 之后，`record` 里那句
-         *   `if (b.bounds == a.bounds && |Δscale| <= 1e-4) persist(...)`
-         * 中两个 Rect **永远相等**（都是 (x,y,x+1,y+1)，相等只看 left/top）。
-         * 于是这道"两次读数一致才落盘"的闸门形同虚设 ——
-         * 拖动中途读到畸形/极小 bounds 时照样落盘，把记忆点写坏。
-         * 真机取证：`记录核对(gestureMove): 真实=Rect(591,888-2461,2057)` 之后
-         * `落盘(bounds=Rect(591,888-592,889))`；用户随后遇到窗口被缩成 1×1 像素
-         * ⇒ 白屏、拖不动（音频仍在播）。校验用真实值才能挡住过渡态。
-         */
-        val real: Rect
-    )
-
-    private fun snapshot(controller: Any, why: String): Snap? {
-        val info = field(controller, "mRunningTaskInfo") ?: return null
-        val mode = taskWindowingMode(info)
-        if (mode != MODE_FREEFORM) {
-            Logx.once("rec-mode-$mode", "记录跳过：windowingMode=$mode（非自由小窗）")
-            return null
-        }
-        if (field(info, "isVisible") as? Boolean != true) {
-            Logx.once("rec-hidden", "记录跳过：任务不可见，bounds 可能是回退态（$why）")
-            return null
-        }
-        val pkg = taskPkg(info)
-        if (pkg == null) {
-            Logx.once("rec-nopkg", "记录跳过：取不到包名（$why）")
-            return null
-        }
-        if (isMiniOrPinned(controller)) {
-            Logx.once("rec-mini-$pkg", "记录跳过：迷你/贴边态（$why）")
-            return null
-        }
-        val bounds = taskBounds(info)
-        if (bounds == null || bounds.width() <= 0 || bounds.height() <= 0) {
-            Logx.once("rec-nobounds", "记录跳过：bounds=$bounds（$why）")
-            return null
-        }
-        // 用户调的大小体现在 freeformScale 上 → 必须一起记（真机：bounds 尺寸恒定、只有 scale 变）
-        var scale = 0f
-        var vis: Rect? = null
-        runCatching {
-            // 控制器上没有这个字段（在装饰基类上），必须走单例，否则永远打不出来
-            val ctl = cls(Constants.CLS_MULTITASKING_CTL).getMethod("getInstance").invoke(null)
-            val repo = ctl.javaClass.getMethod("getMultiTaskingTaskRepository").invoke(ctl)
-            val ti = repo.javaClass.getMethod("getMiuiFreeformTaskInfo", Integer.TYPE).invoke(repo, taskId(controller))
-            if (ti != null) {
-                scale = (call(ti, "getFreeformScale") as? Float) ?: 0f
-                vis = call(ti, "getScaledBounds") as? Rect
-                Logx.e("记录核对($why): 真实=$bounds 可视=$vis scale=$scale")
-            }
-        }
-        // ★★★ v0.4.48 用户要求：「去除对尺寸的记忆，只记忆横竖屏和小窗的左上角那个点的位置」。
-        //   ⇒ 这里**只取左上角点**，尺寸信息到此为止（不再进记忆）。
-        //   历史教训（顺带解决）：①「可视÷scale」会让尺寸乱跳/变小（scale 不受控，0.09~1.55）；
-        //   ②「可视原样」依赖建窗时 scale==1.0，实测重开时 scale 常读到 0 ⇒ 失效。
-        //   现在尺寸干脆不记 —— 恢复时由 MIUI 自己算，**位置**才是模块要保证的东西。
-        val store = Rect(bounds.left, bounds.top, bounds.left + 1, bounds.top + 1)
-        // 折叠屏内外屏分开记录：用**任务所在的 display** 算 key（外屏是另一个 displayId）
-        val dispId = (field(info, "displayId") as? Int) ?: -1
-        val screen = Bounds.screenKeyFor(AppCtx.get(), dispId)
-        if (boundsLog.add("$pkg|$screen")) Logx.e("记忆 key: pkg=$pkg displayId=$dispId -> $screen")
-        return Snap(pkg, store, scale, screen, Rect(bounds))
-    }
-
-    /**
-     * 落盘一次「用户调整结果」。2026-10-01 重构后这里只剩两道**真正需要**的闸：
-     *   · 关闭→重开小窗期间（suppressRecord）：那时 MIUI 会把任务摆成全屏，写进去就是污染
-     *   · 刚用比例按钮指定过尺寸（pendingTarget）：别让旧 bounds 立刻把它盖回去
-     * 被删掉的闸（都是"用流程掩盖模型错误"）：
-     *   · 非手势来源一律拒写 ✗ —— 结果只有"手势"能落盘，其它路径全被拦（死代码）
-     *   · 等于记忆 clamp 结果就跳过 ✗ —— 恢复端已改成原样套用，这个判据按屏幕坐标算，1px 抖动就翻脸
-     *   · heal（就地修正越界记忆）✗ —— 记忆本就是 MIUI 未缩放坐标，没有"越界"可言
-     *   · 记录时按屏幕 clamp ✗ —— 这条是把用户位置改成"右下贴边"的元凶
-     *   · 满屏判定 ✗ —— 贴边/吸附/最大化是 MIUI 自己的行为，模块不替它判断（用户 2026-10-01 要求删）
-     */
-    private fun persist(pkg: String?, bounds: Rect, why: String, scale: Float = 0f, screenIn: String? = null) {
-        if (pkg == null) {
-            Logx.once("rec-nopkg-persist", "记录跳过：包名为空（$why）")
-            return
-        }
-        val ctx = AppCtx.get() ?: return
-        val screen = screenIn ?: Bounds.screenKey(ctx)
-        // 关闭→重开期间一律不记录（那时 MIUI 会把任务摆成全屏，写进去就把记忆污染了）
-        val key = Bounds.key(pkg, screen)
-        // ★ 2026-10-22：退化几何（宽或高 <= 1px）不写记忆 —— 小窗从迷你/中转态 relayout 时
-        //   会短暂拿到 1×1，写进去会让下次恢复套用错乱（用户报「背景很大、可操作区很小」）。
-        if (bounds.width() <= 1 || bounds.height() <= 1) {
-            Logx.once("rec-degenerate-$key", "记录跳过：退化几何 $bounds（$why）")
-            return
-        }
-        suppressRecord[key]?.let { until ->
-            if (android.os.SystemClock.elapsedRealtime() < until) {
-                Logx.once("sup-$key", "记录跳过：正在关闭→重开小窗（$why）")
-                return
-            }
-            suppressRecord.remove(key)
-        }
-        // 刚用比例按钮指定过尺寸：别让旧 bounds 把它覆盖掉
-        pendingTarget[key]?.let { p ->
-            when {
-                bounds == p.bounds -> pendingTarget.remove(key)          // 已经套用上了
-                android.os.SystemClock.elapsedRealtime() - p.at < 60_000 -> {
-                    Logx.once("rec-hold-$pkg", "记录跳过：刚指定过比例（$why），等重开小窗套用 ${p.bounds}")
-                    return
-                }
-                else -> pendingTarget.remove(key)
-            }
-        }
-        // ★ 用户口径（2026-10-01）：**忠实记录原位置**；窗口万一超界，交给 MIUI 自己的边界机制弹回来。
-        //   所以这里**不做**任何"越界就不记"的取舍（早前那版会因此丢掉用户位置）。
-        //   只留一条诊断日志，方便出问题时一眼看出可视矩形是否越界。
-        runCatching {
-            if (scale > 0f) {
-                val vis = Rect(
-                    bounds.left, bounds.top,
-                    bounds.left + (bounds.width() * scale).toInt(),
-                    bounds.top + (bounds.height() * scale).toInt()
-                )
-                val dm = ctx.resources.displayMetrics
-                val sw = maxOf(dm.widthPixels, dm.heightPixels)
-                val sh = minOf(dm.widthPixels, dm.heightPixels)
-                if (vis.left < 0 || vis.top < 0 || vis.right > sw || vis.bottom > sh) {
-                    Logx.always("记录提示: 可视矩形超出屏幕($why) 真实=$bounds scale=$scale 可视=$vis 屏=${sw}x$sh（照记，交给 MIUI 弹回）")
-                }
-            }
-        }
-        // 忠实记录用户看到的真实值：(bounds, scale) 成对交给 Bounds.put（它保证不写裸值）
-        Logx.always("落盘($why): pkg=$pkg screen=$screen bounds=$bounds scale=$scale")
-        Bounds.put(ctx, pkg, screen, bounds, scale)
-    }
-
-    /**
-     * 迷你态 / 贴边态不记：那两种状态下 bounds 是胶囊或半屏尺寸，记下来会让下次打开变成迷你尺寸。
-     * 直接用 MIUI 自己的状态（MiuiFreeformModeTaskInfo），比猜尺寸可靠。
-     */
     private fun isMiniOrPinned(decoration: Any): Boolean = try {
         val repo = field(decoration, "mMultiTaskingTaskRepository")
         val info = repo?.javaClass?.getMethod("getMiuiFreeformTaskInfo", Integer.TYPE)

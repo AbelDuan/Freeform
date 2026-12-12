@@ -30,10 +30,8 @@ HyperOS 4（Android 17 / API 37）**小窗（freeform）与分屏体验增强** 
 | **原生角柄** | 角柄交回系统：锁当前比例改尺寸、跟手、上下限正常，收尾回调自动喂给尺寸记忆 |
 | **三点菜单比例行** | 在系统三点菜单里注入一行按钮：`18:9` `16:9` `4:3` `1:1`（复用系统资源，居中排列） |
 | **切比例** | 写记忆 → 关掉当前小窗 → 用官方接口 `MiuiMultiWindowUtils.getActivityOptions` 重新拉起；1600ms 后核验是否回到 freeform，未回则**重试官方接口**（**不回退转场** —— 转场会把桌面翻上来） |
-| **尺寸/位置记忆** | 按「应用 + 屏幕」记忆，重开、迷你态恢复都套用 |
-| **折叠屏内外屏分开** | 记忆 key 带 display 维度（内屏 `1672x2364` / 外屏 `1168x1712` 等），内外屏各记一份 |
-| **迷你/贴边恢复** | 贴边胶囊态点击恢复到记忆的位置尺寸（只替换恢复矩形、不动 scale，保证 mini→悬浮窗状态转换正常） |
-| **沉浸栏** | 顶部三点栏 / 底部手势条**不绘制**（视图与触摸逻辑保留），且不再为其预留 window insets，内容区铺满 |
+| **隐藏小窗手势栏** | 只把小窗底边那条手势栏**不绘制**、也不为它预留 insets（视图与触摸逻辑保留）。设置页在「手势、小白条」里；顶部三点栏交回 MIUI 原生 |
+| ~~尺寸/位置记忆、折叠屏内外屏分别记忆~~ | **2026-12-11 已按用户要求删除**（设置项与「已记忆的应用尺寸」面板一起移除；小窗改回按系统默认几何开） |
 | **导航栏·隐藏** | 选中的应用**整个底栏消失**（内容铺到屏幕最底）；走 HyperOS 自带沉浸导航名单，**不 hook SystemUI**（见 §1.5） |
 | **导航栏·取色** | 选中的应用导航栏**跟随界面主色**（采样） |
 
@@ -214,7 +212,7 @@ adb shell su -c 'killall com.android.systemui'
 | --- | --- |
 | **轻折一下加分屏** | 总开关，**自 v0.7.9 起默认开**（已写入用户实机配置，新装即生效）；折叠屏轻折一下进分屏已成主力习惯 |
 | **轻折展开方向** | 当前应用留在**左侧**（新格开在右）还是**右侧**（新格开在左），对应 `splitPrimaryTask(pos, taskId)` 的 `pos = 0 / 1` |
-| **轻折触发灵敏度** | 折下去多少度才判定为"开始折"：**10°~90° 滑动条，默认 10°**。数值越小越灵敏（易误触），越大越迟钝（需折更深） | 
+| **轻折触发灵敏度** | 折下去多少度才判定为"开始折"：**10°~90° 滑动条，默认 10°**。数值越小越灵敏（易误触），越大越迟钝（需折更深）。**0.9.25 起拖动即写入系统设置，并靠 `Cfg.ensureFoldObserver` 的 ContentObserver 即时推到 SystemUI/system_server 的重量级快照里，不必重启界面** | 
 
 **判定规格**（角度越大越展开；本机实测 全展 ≈ 179° / 半开 89~92° / 合上 2~3°）：
 
@@ -295,14 +293,32 @@ adb shell su -c 'killall com.android.systemui'
   不会出现"开关关了、已经开着的应用还在转"。
 - **小窗豁免**：`windowingMode == 5` 的活动不碰 —— 本模块的「锁定小窗方向」和按屏记忆的几何
   不能被这条全局开关顺手破坏。
-- **默认排除**：`com.miui.home`（Rust 桌面）与 `com.android.systemui`；名单键
-  `ffx_ignore_orientation_exclude`（逗号分隔，支持 `com.foo.*` 前缀通配），可用
-  `settings put system ffx_ignore_orientation_exclude "…"` 调整。
+- **例外名单（v0.9.32，每应用三档策略）**：设置页「旋屏 → 例外应用」= 搜索 + 逐应用选：
+  `不加入` / `跟随应用声明` / `锁竖屏` / `锁横屏`。名单键
+  `ffx_ignore_orientation_exclude`（逗号分隔，支持 `com.foo.*` 前缀通配）：
+
+  | 写法 | 行为 |
+  | --- | --- |
+  | `com.foo.app` | 跟随应用自己的声明（不干预） |
+  | `com.foo.app=1` | 锁竖屏 |
+  | `com.foo.app=2` | 锁横屏（sensorLandscape，允许左右翻） |
+  | 不在名单 | 跟随系统旋转策略 |
+
+  默认名单是 `com.miui.home,com.android.systemui`（桌面与系统界面）。**为什么要锁方向**：
+  很多应用（游戏启动壳、信息流、浏览器）的启动 Activity 根本没声明方向，「不干预」等于
+  跟随传感器 —— 竖着拿就竖、横着拿就横，用户看到的还是"跟着系统转"。
+  点「应用」立刻写盘；`ForceOrient.releaseIfNotForced()` 会把已经开着、且策略变成
+  「不干预」的窗口**当场还原**（不用杀进程）—— 但这条属于 system 作用域，要重新注入才生效。
 - 生效时机：对**之后打开的应用**立即生效；已经开着的那一个要等下一次方向计算
   （转一下手机 / 重新打开）才跟随。设置页改完开关即写 `Settings.System`，system_server 侧
   用 `ContentObserver` 盯这两个键，不用重启进程。
 - ⚠️ 这是 **system 作用域**的 hook → 装上后要**软重启**才注入（`killall com.android.systemui`
   只覆盖 SystemUI 那半边）。
+- ⚠️ **配置写入必须走 root**（v0.9.31 修正）：Android 14+ 的 `SettingsProvider` 拒绝普通应用写
+  `Settings.System` 私有键（`IllegalArgumentException: You cannot keep your settings in the secure settings.`），
+  本机实测 bool / int / string、长值短值全被拒 —— 在此之前设置页"点了就生效"其实只改了进程内内存。
+  现在 `AppPrefs` 统一用 `su -c 'settings put system …'` 写，并且**写完回读校验**，
+  失败会 Toast 出来（日志见 `adb logcat -s OS4FreeFromX | grep 保存失败`）。
 
 **验收**
 
@@ -441,7 +457,33 @@ NOTES-device-ops.md     测试用设备操作
 
 ---
 
+## 9. 变更记录：0.9.26 ~ 0.9.28（2026-12-11 第二轮）
+
+| # | 问题 | 落地 |
+| --- | --- | --- |
+| 1 | 翻转手机仍触发轻折分屏（0.9.24 的形状判据被实测推翻） | 新增**整机姿态闸**：`TYPE_GAME_ROTATION_VECTOR` 盯机身姿态，窗口内机身整体转动 ≥30° ⇒ 判为"转手机"、作废。原理：`hinge_angle` 是两块屏的相对角，翻转与折叠在曲线上同形；只有"机身整体有没有转"能分开。详见 `NOTES-resize-handle.md` 2026-12-11 第二节 |
+| 2 | 「记录详细日志」开关不生效（打开后 logcat 一条不多） | **不引入观察者/常驻/轮询**：`Logx` 写日志前现读 `ffx_enable_log`（`always` 读、`v` 只读内存不做 IPC、折起时 `refreshNow()`）。实测「关 + 打开应用 → 0 行 / 开 + 打开应用 → 有行」 |
+| 3 | 全模块不注册 `ContentObserver`（用户 2026-12-11 口径：不要常驻监听/后台留存/轮询） | 撤掉「轻折灵敏度」「跟随系统旋转」两个观察者：轻折改为**每次开始折的那一下**同步 `Cfg.refreshSync()` 重读（一折一次 IPC，逐样本零 IPC）；旋转两项随下一次 hook 事件的 reload 生效 |
+| 4 | 设置页「其他」下方多出的「保存并生效」按钮 | 删除（该按钮没有任何实际动作，设置本来就点一下即写 `Settings.System`） |
+
+**部署**：SystemUI 侧（折角判定、日志开关）`pm install -r` 后重启 SystemUI 即生效；
+system_server 侧的日志观察者要软重启后才换成新 dex。
+
 ## 7. 免责声明
 
 仅用于个人设备的功能增强。修改系统行为存在风险（可能导致 SystemUI 崩溃或需要恢复出厂设置），
 请自行评估后再使用。核心行为可通过模块设置里的 `immersive` / `rememberBounds` 开关随时关闭。
+
+---
+
+## 8. 变更记录：0.9.25（2026-12-11，用户点名四项）
+
+| # | 要求 | 落地 |
+| --- | --- | --- |
+| 1 | 日志下方加"清除日志" | 设置页「其他 → 记录详细日志」下方新增按钮：`su -c` 一次性清 `logcat` 缓冲 + 截断 `/data/adb/lspd/log/{modules,verbose}_*.log`（`SettingsActivity.clearLogRow`） |
+| 2 | 删除记忆尺寸 / 记忆位置 / 内外屏分别记忆 | **连底层一起砍**：`Bounds` 只剩屏幕键与等比缩放；`record/snapshot/persist`、开窗对账、旋转几何、迷你恢复、`getRestoredBounds` 套用、方向记忆、`allLandscapePackages` 名单并入、`remember_bounds/remember_fold` 两个配置键与设置项（含「已记忆的应用尺寸」面板 + 「清空记忆」）全部移除。比例菜单改为**一次性目标投递** `RatioHandoff`（`ffx_ratio_target`，30s TTL） |
+| 3 | 移除「沉浸式小窗底栏」，小窗手势栏隐藏并入小白条 | 原 `installImmersive` 只保留"小窗底部栏不绘制 + 不预留 insets"，开关改名 `hide_mini_handle`（设置页「手势、小白条」里的**隐藏小窗手势栏**）；MIUI 缩放描边改为固定隐藏；三点栏本来就交回 MIUI |
+| 4 | 手势 / 小白条标题合成一行、去掉小字 | 两个 section 合并成 `section("手势、小白条")`；该区块所有开关/滑动条 `showNote = false`（标题不再拆括号、也不画下面那行灰字） |
+| 5 | 轻折分屏角度跟随应用设置、拖动即保存 | 滑动条每拖一格即写 `Settings.System`（原有）；新增 `Cfg.ensureFoldObserver` —— 被 hook 的进程（SystemUI/system_server）盯 `fold_split*` 四个键，改完立刻异步 reload，不再等下一次折叠才生效 |
+
+**部署注意**：`installLaunchBounds` / `FreeformExtra` 的几何持久化跑在 **system_server**，那侧换 dex 要软重启（或重启设备）才注入；SystemUI 侧 `killall com.android.systemui` 即可。

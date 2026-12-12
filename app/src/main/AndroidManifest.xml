@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.abel.os4freeformx"
-    android:versionCode="366"
-    android:versionName="0.9.24">
+    android:versionCode="377"
+    android:versionName="0.9.35">
 
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
 
@@ -29,6 +29,13 @@
 
         <activity
             android:name="com.abel.os4freeformx.AppPickerActivity"
+            android:theme="@style/PickerTheme"
+            android:exported="true"
+            android:excludeFromRecents="false" />
+
+        <!-- 「跟随系统旋转」的例外应用选择器（搜索 + 多选） -->
+        <activity
+            android:name="com.abel.os4freeformx.ExcludePickActivity"
             android:theme="@style/PickerTheme"
             android:exported="true"
             android:excludeFromRecents="false" />

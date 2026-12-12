@@ -25,9 +25,7 @@ class StoreProvider : ContentProvider() {
             "getCfg" -> Bundle().apply {
                 val c = context?.getSharedPreferences(Constants.PREFS_CFG, Context.MODE_PRIVATE)
                 putBoolean(Constants.K_ENABLE_LOG, c?.getBoolean(Constants.K_ENABLE_LOG, Constants.DEF_ENABLE_LOG) ?: Constants.DEF_ENABLE_LOG)
-                putBoolean(Constants.K_IMMERSIVE, c?.getBoolean(Constants.K_IMMERSIVE, Constants.DEF_IMMERSIVE) ?: Constants.DEF_IMMERSIVE)
-                putBoolean(Constants.K_REMEMBER_BOUNDS, c?.getBoolean(Constants.K_REMEMBER_BOUNDS, Constants.DEF_REMEMBER_BOUNDS) ?: Constants.DEF_REMEMBER_BOUNDS)
-                putBoolean(Constants.K_REMEMBER_FOLD, c?.getBoolean(Constants.K_REMEMBER_FOLD, Constants.DEF_REMEMBER_FOLD) ?: Constants.DEF_REMEMBER_FOLD)
+                putBoolean(Constants.K_HIDE_MINI_HANDLE, c?.getBoolean(Constants.K_HIDE_MINI_HANDLE, Constants.DEF_HIDE_MINI_HANDLE) ?: Constants.DEF_HIDE_MINI_HANDLE)
                 putBoolean(Constants.K_RATIO_MENU, c?.getBoolean(Constants.K_RATIO_MENU, Constants.DEF_RATIO_MENU) ?: Constants.DEF_RATIO_MENU)
                 putBoolean(Constants.K_SPLIT_UNLOCK_DIR, c?.getBoolean(Constants.K_SPLIT_UNLOCK_DIR, Constants.DEF_SPLIT_UNLOCK_DIR) ?: Constants.DEF_SPLIT_UNLOCK_DIR)
                 putBoolean(Constants.K_MULTI_SPLIT_FREE, c?.getBoolean(Constants.K_MULTI_SPLIT_FREE, Constants.DEF_MULTI_SPLIT_FREE) ?: Constants.DEF_MULTI_SPLIT_FREE)
