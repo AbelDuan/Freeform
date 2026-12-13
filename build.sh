@@ -51,7 +51,7 @@ RES_JAR=${ANDROID_RES_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar
 ( cd "$HERE" && "${AAPT2_RUN[@]}" link -o ./build/base.apk -I "$RES_JAR" \
     --manifest ./build/AndroidManifest.xml -R ./build/res.zip \
     --auto-add-overlay --java ./build/gen \
-    --min-sdk-version 33 --target-sdk-version 36 \
+    --min-sdk-version 35 --target-sdk-version 37 \
     --version-code "$VCODE" --version-name "$VER" )
 
 echo "== 3a/7 javac（旋屏三件套是从 OS4 Themer 原样移植的 Java 代码）=="

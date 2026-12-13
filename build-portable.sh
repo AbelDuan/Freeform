@@ -152,7 +152,7 @@ PYMANIFEST
     ( cd "$HERE" && run_tool "$AAPT2" link -o ./build/base.apk -I "$RES_JAR_REL" \
         --manifest ./build/AndroidManifest.xml -R ./build/res.zip \
         --auto-add-overlay --java ./build/gen \
-        --min-sdk-version 33 --target-sdk-version 36 \
+        --min-sdk-version 35 --target-sdk-version 37 \
         --version-code "$VCODE" --version-name "$VER" )
 else
     echo "== 1-2/7 模板 APK（跳过 aapt2）=="

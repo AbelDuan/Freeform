@@ -945,6 +945,15 @@ public final class RotationHint {
         if (ctx == null) {
             return;
         }
+        // 🔑 锁屏状态：决定后面三处分支（外屏屏蔽 / 自动旋转宽限 / 收起时长）。
+        //
+        //   v0.9.37（用户 2026-12-13「锁屏时确认旋转的按钮不及时、经常不显示」）：
+        //   锁屏是**固定竖屏**的 —— 用户在锁屏把手机横过来，系统自己不会转，
+        //   正是最需要旋转提示的场景。原来这里锁屏直接 hideButtonNow() 收起，
+        //   等于锁屏永远没有按钮，只偶尔漏出系统自己那个（策略很保守，常常不弹）。
+        //   现在锁屏照常显示，并跳过下面两处为「解锁后系统会自己转」设计的等待。
+        final boolean keyguard = isKeyguardShowing(ctx);
+
         // 🔴 v3.301.1（用户 2026-11-17 决定）：**外屏一律不显示旋钮**。
         //
         //   用户原话：「先把外屏所有关于旋转的功能都移除掉，包括旋钮、
@@ -952,7 +961,10 @@ public final class RotationHint {
         //
         //   放在最前面：外屏连后续的判定/调度都不进，彻底不参与。
         //   内屏旋钮行为完全不受影响。
-        if (isOuterScreen(ctx)) {
+        //
+        //   v0.9.37：锁屏例外 —— 锁屏上没有"外屏桌面误触图标"的问题，
+        //   而且折叠态（外屏）锁屏恰好是用户最常看到旋转提示的界面。
+        if (!keyguard && isOuterScreen(ctx)) {
             hideButtonNow();
             return;
         }
@@ -967,26 +979,26 @@ public final class RotationHint {
         //   说明**应用把方向锁死了**（外屏上非常常见）—— 这时把旋钮弹出来，
         //   让用户有一个手动强制的入口。用 FORCE_HINT_DELAY_MS 兜住正常转屏的耗时，
         //   避免应用只是慢一点也跟着弹。
-        if (!isRotationLocked(ctx)) {
+        //
+        //   v0.9.37：锁屏不算「自动旋转已开」—— 锁屏界面固定竖屏，系统不会自己转。
+        //   这里若还套 allowHintWhileUnlocked 的 800ms + 2000ms 宽限，
+        //   用户转完手机要等将近 3 秒才看到按钮，正是"非常不及时"的体感来源。
+        if (!keyguard && !isRotationLocked(ctx)) {
             if (!allowHintWhileUnlocked(ctx)) {
                 LogUtil.logAlways("[旋转提示] 旋转锁未开启（或仍在等应用自己转），不显示提示");
                 return;
             }
             LogUtil.logAlways("[旋转提示] 自动旋转开着但应用没跟着转 → 弹出旋钮（可点击强制）");
         }
-        // 锁屏界面不显示旋钮：用户在锁屏上不需要转屏建议，
-        // 而且旋钮会盖住锁屏内容。解锁后状态重算会重新弹出来。
-        if (isKeyguardShowing(ctx)) {
-            LogUtil.logAlways("[旋转提示] 锁屏界面，不显示旋钮");
-            hideButtonNow();
-            return;
-        }
         int corner = RotationButtonOverlay.cornerFor(targetRotation, current);
         RotationButtonOverlay.get().show(ctx, corner);
         sShownFor = targetRotation;
         // 每个画面都有等待时间：超时内没有新的方向变化就自动退出
         sMain.removeCallbacks(sAutoHideTask);
-        sMain.postDelayed(sAutoHideTask, AUTO_HIDE_MS);
+        // 锁屏上放长一点：用户常常是"转过来看一眼再决定点不点"，
+        // 3 秒太短，容易以为"按钮没出现"。
+        sMain.postDelayed(sAutoHideTask,
+                keyguard ? KEYGUARD_AUTO_HIDE_MS : AUTO_HIDE_MS);
         // ⚠️ 不在这里停止轮询：按钮显示之后用户很可能继续转，
         //   而方向事件是 on-change 类型会漏报，必须有人继续盯着。
         //   轮询会在「确认静止」后自行停止（见轮询里的静止判断）。
@@ -1188,7 +1200,10 @@ public final class RotationHint {
                 }
                 return;
             }
-            if (!isRotationLocked(ctx)) {
+            // v0.9.37：锁屏固定竖屏 —— 系统不会自己转，跳过「等它自己转」的宽限，
+            // 直接按「锁定方向」判定（否则要 800+2000ms 才轮到显示，用户体感就是"不及时"）。
+            final boolean keyguardNow = isKeyguardShowing(ctx);
+            if (!keyguardNow && !isRotationLocked(ctx)) {
                 if (!allowHintWhileUnlocked(ctx)) {
                     if (sShownFor >= 0) {
                         LogUtil.logAlways("[旋转提示] " + reason + "：旋转锁未开启，收起");
@@ -2290,6 +2305,14 @@ public final class RotationHint {
      * 这也是系统原生旋转按钮的行为。顺带解决了「手机放桌上按钮一直不消失」。
      */
     private static final long AUTO_HIDE_MS = 3000L;
+    /**
+     * 锁屏界面的自动收起时长（v0.9.37）。
+     *
+     * <p>锁屏上用户往往是"转过来放稳、再看要不要点"，3 秒太短，
+     * 经常还没反应过来按钮已经收回去了（用户反馈"经常不显示"的一部分体感）。
+     * 8 秒足够看完并点击，同时不会长期挡在锁屏上。
+     */
+    private static final long KEYGUARD_AUTO_HIDE_MS = 8000L;
     private static final Runnable sAutoHideTask = new Runnable() {
         @Override
         public void run() {

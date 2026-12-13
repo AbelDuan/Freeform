@@ -174,3 +174,16 @@ content call --uri content://com.abel.os4freeformx.store --method remove --arg "
 content call --uri content://com.abel.os4freeformx.store --method selfcheck   # 写→读→删自检
 ```
 ⚠️ `selfcheck` 的"写回读"走内存 map，**不证明落盘**；要证明落盘就 `nsenter -t 1 -m -- cat` 那个 XML。
+
+## 二点六、构建与部署固定参数（2026-12-13 用户口径，硬规则）
+
+**这三样永远不动**：
+- 包名 `com.abel.os4freeformx`
+- 签名 `keystore/os4freeformx.jks`（别名 `os4ffx`，口令 `android`）
+- SDK 固定 `minSdkVersion 35` / `targetSdkVersion 37`
+  （`app/src/main/AndroidManifest.xml`、`build-portable.sh`、`build.sh` 三处必须一致）
+
+**发布方式固定**：`pm install -r` 覆盖安装 → 重启作用域（`killall com.android.systemui`；
+system 侧改动需软重启）。
+
+不要为了"让 LSPosed 加载模块"去改 SDK、包名或签名 —— 用户 2026-12-13 明确要求。
