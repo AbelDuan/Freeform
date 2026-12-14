@@ -115,6 +115,9 @@ public final class ForceOrient {
     /** android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM：自由小窗。 */
     private static final int WINDOWING_MODE_FREEFORM = 5;
 
+    /** android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED：容器没给出模式。 */
+    private static final int WINDOWING_MODE_UNDEFINED = 0;
+
     /** 开关。由 Cfg 每次刷新配置时同步；关闭时所有 hook 直接放行。 */
     public static final AtomicBoolean sEnable = new AtomicBoolean(false);
 
@@ -600,7 +603,12 @@ public final class ForceOrient {
             return null;
         }
         if (isFreeform(record)) {
-            return null;          // 小窗有自己的方向锁，永远不碰
+            // 小窗有自己的方向锁，永远不碰 —— 但**必须留痕**：这条判断曾经因为读错了层级
+            // （record 的 windowingMode 残留 FREEFORM，而 Task 已是 fullscreen）把全屏应用
+            // 也一起放过，表现就是"开了跟随系统旋转，某个应用死活不转"，日志里什么都没有。
+            // 每个包只记一次，热路径不会刷屏。
+            debugSkipOnce(packageOf(record), record);
+            return null;
         }
         String pkg = packageOf(record);
         if (isAlwaysFree(pkg)) {
@@ -611,6 +619,26 @@ public final class ForceOrient {
             return UNSPECIFIED;   // 不在名单 → 跟随系统旋转
         }
         return policy == POLICY_PORTRAIT ? USER_PORTRAIT : USER_LANDSCAPE;
+    }
+
+    /** 已被「小窗豁免」放过一次的包（诊断日志用，避免热路径刷屏）。 */
+    private static final java.util.Set<String> sSkipLogged =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /**
+     * 被小窗豁免跳过时记一条：包名 + Task 模式 + record 自己的模式。
+     *
+     * <p>这条日志是排查"应用不跟随系统旋转"的第一手证据：如果某个全屏应用的
+     * recordMode=5 而 taskMode=1，就是记录陈旧（本版已按 Task 判定，不会再跳过）。
+     */
+    private static void debugSkipOnce(String pkg, Object record) {
+        String key = pkg == null ? "<null>" : pkg;
+        if (!sSkipLogged.add(key)) {
+            return;
+        }
+        LogUtil.logAlways(TAG + "跳过（小窗）：" + key
+                + " taskMode=" + taskWindowingMode(record)
+                + " recordMode=" + windowingMode(record));
     }
 
     /** 桌面与系统界面永远不参与（见 {@link #ALWAYS_FREE}）。 */
@@ -748,12 +776,54 @@ public final class ForceOrient {
     /**
      * 是否处在自由小窗里（windowingMode == 5）。
      *
-     * <p>ActivityRecord 自己的 windowingMode 常常是 0（未定义，真正模式在 Task 上），
-     * 所以先看自己、再看所在的 Task。README 里踩过的坑：想当然只读一层的值，
-     * 会让豁免从第一次就失效。
+     * <p><b>2026-12-14 修正（夸克实测）</b>：原来的顺序是"先看 record 自己、再看 Task"，
+     * 结果倒过来了 —— 一个曾经以小窗打开、后来被拖成/被系统还原成全屏的 Activity，
+     * 它 record 上的 {@code mWindowingMode} 仍会停在 {@code FREEFORM}，而 Task 早就是
+     * {@code fullscreen}。于是 {@link #forcedOrientationOf} 把它当小窗整条放过，
+     * 应用就被 MIUI 自己锁回竖屏：真机证据（夸克，显示已横屏时）
+     * <pre>
+     *   overrideOrientation=SCREEN_ORIENTATION_PORTRAIT
+     *   requestedOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+     *   mOriginScreenOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+     *   mDisplayContent=Display{#0 ... ROTATION_0}   ← 整个屏幕被它拉回竖屏
+     * </pre>
+     * 同机酷安（同样的 manifest 不声明方向）能正常横过来，差别只在 Task 的窗口模式。
+     *
+     * <p>现在以 **Task 的窗口模式为准**（那才是用户看到的形态），只有在拿不到 Task 时
+     * 才退回到 record 自己的值。
      */
     private static boolean isFreeform(Object record) {
+        int taskMode = taskWindowingMode(record);
+        if (taskMode != WINDOWING_MODE_UNDEFINED) {
+            return taskMode == WINDOWING_MODE_FREEFORM;
+        }
         return windowingMode(record) == WINDOWING_MODE_FREEFORM;
+    }
+
+    /**
+     * 所在 Task 的窗口模式；拿不到返回 {@link #WINDOWING_MODE_UNDEFINED}(0)。
+     *
+     * <p>不用 {@link #windowingMode}：那是"先 record 再 task"的兜底链，
+     * 这里要的是**只看 Task**，用来判断用户当前看到的形态。
+     */
+    private static int taskWindowingMode(Object record) {
+        try {
+            if (sGetTask != null && sGetWindowingMode != null) {
+                Object task = sGetTask.invoke(record);
+                if (task != null) {
+                    Object mode = sGetWindowingMode.invoke(task);
+                    if (mode instanceof Integer) {
+                        return (Integer) mode;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (!sModeWarned) {
+                sModeWarned = true;
+                LogUtil.logAlways(TAG + "读不到 Task 窗口模式（只报一次）：" + t);
+            }
+        }
+        return WINDOWING_MODE_UNDEFINED;
     }
 
     private static int windowingMode(Object record) {

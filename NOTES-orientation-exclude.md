@@ -134,3 +134,43 @@ adb logcat -s OS4FreeFromX | grep 保存失败            # 没有输出 = 都�
 3. 点「应用」→ Toast「已保存例外名单（N 个）…」；`settings get system ffx_ignore_orientation_exclude` 与勾选一致。
 4. 重进设置页 / 杀掉 App 进程再打开 → 勾选状态从磁盘恢复（`ExcludePickActivity` 以 `Cfg.ignoreOrientationExclude` 回填）。
 5. 「重置」= 回到进入页面时的勾选（不提交）。
+
+## 5. 小窗豁免误伤全屏：记录上的 windowingMode 会滞后（2026-12-14，v0.9.39 修）
+
+**现象**（用户报）：夸克在例外名单里选「不加入」，系统转横时它仍竖着，并把整个屏幕拉回竖屏。
+
+**复现与证据**（强制横屏 `settings put system user_rotation 1`，外屏 1168×1712）：
+
+| 应用 | manifest 方向 | overrideOrientation | requestedOrientation | 结果 |
+| --- | --- | --- | --- | --- |
+| 微信 | portrait | UNSPECIFIED | UNSPECIFIED | 跟随横屏 ✅ |
+| 酷安 | 未声明 | UNSPECIFIED | UNSPECIFIED | 跟随横屏 ✅ |
+| 夸克 | 未声明 | **PORTRAIT** | UNSPECIFIED | 屏幕被拉回 ROTATION_0 ❌ |
+
+夸克 `mOriginScreenOrientation=UNSPECIFIED`、`requestedOrientation=UNSPECIFIED`，只有
+`overrideOrientation` 停在 PORTRAIT —— 说明 `forcedOrientationOf()` 整条把它跳过了，
+不是改写失败。
+
+**根因**：`isFreeform()` 先读 `ActivityRecord` 自己的 windowingMode，再退到 Task。
+夸克曾经以小窗打开（record 上 `mLastNonFullscreenBounds` 有值），后来变全屏，
+**record 的 windowingMode 仍残留 FREEFORM，而 Task 已是 fullscreen** ——
+于是被当成小窗，命中「小窗豁免」，所有方向改写放行，MIUI 按自己的策略锁回竖屏。
+
+旁证（`dumpsys` / `dexdump`）：`mOverrideOrientation` 是 `WindowContainer` 的 private int，
+唯一写入点是 `WindowContainer.setOrientation(int, WindowContainer)`：先调
+`setOverrideOrientation(v6)`，**随后又直接 `iput v6`**。所以「小窗豁免」一旦误判，
+后面没有任何 hook 会再纠正它。
+
+**修法**（`ForceOrient.java`）：
+- `isFreeform()` 改为 **以 Task 的窗口模式为准**（`taskWindowingMode()`），
+  拿不到 Task 才退回 record 自己的值；
+- 被小窗豁免跳过时记一条 `跳过（小窗）：<包名> taskMode=… recordMode=…`（每包一次），
+  以后同类问题看一行日志就能定位，不再"日志里什么都没有"。
+
+**验证**（kSU 软重启后，v0.9.39 / 381）：
+`overrideOrientation=SCREEN_ORIENTATION_UNSPECIFIED`、`CurrentConfiguration … land … ROTATION_90`
+→ 夸克跟着横；`user_rotation` 还原成 0 后回到竖屏，override 仍是 UNSPECIFIED（正常跟随）。
+
+**部署**：`pm install -r` 只换 APK；本机 `pm install` 不接受 `--no-incremental`（Unknown option），
+直接 `pm install -r /data/local/tmp/xxx.apk`（system_server 读不了 /sdcard，先拷到 `/data/local/tmp`）。
+system 侧新逻辑要一次软重启才注入。
